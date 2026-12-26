@@ -2028,6 +2028,7 @@
     { id: "jobs", label: "Scheduled jobs" },
     { id: "superusers", label: "Users" },
     { id: "logs", label: "Logs" },
+    { id: "delete", label: "Delete app" },
   ];
 
   function tabHref(id, tab, view) {
@@ -2210,6 +2211,12 @@
     else if (tab === "superusers") renderSuperusersTab(app, tabSlot);
     else if (tab === "backups") renderBackupsTab(app, tabSlot);
     else if (tab === "logs") renderLogsTab(app, tabSlot, alertSlot, requestedView);
+    else if (tab === "delete") renderDeleteTab(app, tabSlot);
+  }
+
+  /* Delete app: the app's own tab, holding the danger zone. */
+  function renderDeleteTab(app, slot) {
+    slot.appendChild(el("div", { class: "stack delete-tab" }, buildDangerZone(app)));
   }
 
   /* The app's Backups tab: its own card of backup history. */
@@ -2234,8 +2241,7 @@
     slot.appendChild(el("div", { class: "stack jobs-tab" }, buildJobsCard(app)));
   }
 
-  /* Settings: hostnames (where the app answers), the PLATFORM_* settings, then the
-   * danger zone. */
+  /* Settings: hostnames (where the app answers), the PLATFORM_* settings and managed access. */
   async function renderSettingsTab(app, slot, alertSlot) {
     var wrap = el("div", { class: "stack settings-tab" });
     var loading = el("p", { class: "muted" }, "Loading settings…");
@@ -2259,7 +2265,6 @@
     renderPlatformSettings(app, settingsCard, data, alertSlot, hostSettings || {});
     wrap.appendChild(buildManagedAccessCard(app, alertSlot));
     renderAppMailCard(app, wrap, alertSlot);
-    wrap.appendChild(buildDangerZone(app));
   }
 
   /* D110: the app's managed PocketBase access, with the host-only action. The dialog says

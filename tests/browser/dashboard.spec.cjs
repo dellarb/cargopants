@@ -407,13 +407,13 @@ async function main() {
     assert.match(await page.locator(".hostnames-url").innerText(), /notes\.manage\.example\.test/, "the public URL follows the primary");
   });
 
-  await step("settings: platform settings are their own tab, with the danger zone", async () => {
+  await step("settings: platform settings are their own tab, without the danger zone", async () => {
     await page.locator('.tabs a[href*="tab=variables"]').click();
     await page.getByRole("heading", { name: "Variables", exact: true }).waitFor();
     assert.equal(await page.locator(".host-settings-table").count(), 0, "platform settings are not on the Variables tab");
     await page.locator('.tabs a[href*="tab=settings"]').click();
     await page.getByRole("heading", { name: "Platform settings" }).waitFor();
-    await page.locator(".danger-zone").waitFor();
+    assert.equal(await page.locator(".danger-zone").count(), 0, "the danger zone is its own Delete app tab");
     // Platform settings are one table like Host settings: a short name, its
     // control and one sentence of detail, with the PLATFORM_* name only as the
     // control's accessible name and the row's tooltip. No Reset buttons.
@@ -844,7 +844,7 @@ async function main() {
   await step("creating a superuser is offered only on the Users tab, never in the app header", async () => {
     // Arrived here on the notes app page: the header offers Open PocketBase Admin, not a second
     // way to create a superuser. Every tab but Users has no create-superuser control at all.
-    for (const label of ["Releases", "App Settings", "Variables", "Backups", "Scheduled jobs"]) {
+    for (const label of ["Releases", "App Settings", "Variables", "Backups", "Scheduled jobs", "Delete app"]) {
       await page.locator(".tabs a").filter({ hasText: new RegExp("^" + label + "$") }).click();
       await page.locator('.tabs a[aria-current="page"]').filter({ hasText: label }).waitFor();
       assert.equal(await page.getByRole("button", { name: /create.*superuser/i }).count(), 0, label + " offers no create-superuser button");
@@ -1633,7 +1633,7 @@ async function main() {
     await dialog.getByRole("button", { name: "Import app" }).click();
     await page.getByRole("link", { name: "notes-recovered", exact: true }).waitFor();
     assert.match(await page.locator("body").innerText(), /undeployed/);
-    await page.goto(baseUrl + "/#/apps/notes-recovered?tab=settings");
+    await page.goto(baseUrl + "/#/apps/notes-recovered?tab=delete");
     await page.locator(".danger-zone input[type=text]").first().fill("notes-recovered");
     await page.getByRole("button", { name: "Delete app…" }).click();
     await page.locator(".modal .button.danger").click();
@@ -1680,8 +1680,9 @@ async function main() {
   });
 
   await step("danger zone: exact-ID gate, separate confirmation, deletion", async () => {
-    await page.goto(baseUrl + "/#/apps/notes-copy?tab=settings");
-    await page.getByRole("heading", { name: "Platform settings" }).waitFor();
+    await page.locator('.tabs a[href*="tab=delete"]').click();
+    await page.locator(".danger-zone").waitFor();
+    assert.equal(await page.getByRole("heading", { name: "Platform settings" }).count(), 0, "Delete app is its own tab, not Settings");
     const typed = page.locator(".danger-zone input[type=text]").first();
     const arm = page.getByRole("button", { name: "Delete app…" });
     await typed.fill("notes");
