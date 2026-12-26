@@ -696,10 +696,10 @@ test("durations read in two units at most", () => {
 
 test("one runtime status reading for the Apps table and the app header", () => {
   assert.deepEqual(api.runtimeStatus({ mode: "always-on", runtime: "running", health: "ok", lifecycle: "deployed" }), { text: "running", kind: "ok", detail: "" });
-  assert.deepEqual(api.runtimeStatus({ mode: "disabled", runtime: "stopped", health: "ok", lifecycle: "deployed" }), { text: "disabled", kind: "bad", detail: "" });
+  assert.deepEqual(api.runtimeStatus({ mode: "disabled", runtime: "stopped", health: "ok", lifecycle: "deployed" }), { text: "disabled", kind: "", detail: "" });
   assert.deepEqual(api.runtimeStatus({ mode: "on-demand", runtime: "stopped", health: "start_failed", lifecycle: "undeployed" }), { text: "stopped", kind: "", detail: "undeployed · Start failed" });
   // Health folds into the word: degraded while running reads as unhealthy, never green.
-  assert.deepEqual(api.runtimeStatus({ mode: "always-on", runtime: "running", health: "degraded", lifecycle: "deployed" }), { text: "unhealthy", kind: "warn", detail: "Degraded" });
+  assert.deepEqual(api.runtimeStatus({ mode: "always-on", runtime: "running", health: "degraded", lifecycle: "deployed" }), { text: "unhealthy", kind: "", detail: "Degraded" });
 });
 
 test("release selection keeps only native roots and distinguishes loose files", () => {

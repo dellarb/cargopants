@@ -107,11 +107,11 @@
 
   function pendingReleasesLink(id, stagedCount) {
     return el("a", {
-      class: "badge warn releases-pending",
+      class: "badge releases-pending",
       href: tabHref(id, "releases"),
       title: "Open Releases for " + id,
       "aria-label": stagedCount + " staged release" + (stagedCount === 1 ? "" : "s") + " pending for " + id,
-    }, warningIcon(), document.createTextNode(stagedCount + " staged"));
+    }, document.createTextNode(stagedCount + " staged"));
   }
 
   function pageHeader(title, lede, actions) {
@@ -1135,10 +1135,6 @@
     return svgIcon("M1 1l22 22 M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24");
   }
 
-  function warningIcon() {
-    return svgIcon("M12 4 3.5 19.5h17L12 4Z M12 10v4.5 M12 17.2v.3");
-  }
-
   /* The row's enable/disable switch shows the action that applies now: Disable
    * for an app that is not disabled, Enable for one that is. Both come from the
    * same api.lifecycleActions() rule as the app page's buttons. */
@@ -2128,9 +2124,9 @@
       }
       fact("PocketBase", pb);
       if (st.active_version && a.staged_releases) {
-        fact("", el("a", { href: tabHref(a.id, "releases"), class: "badge warn releases-pending",
+        fact("", el("a", { href: tabHref(a.id, "releases"), class: "badge releases-pending",
           "aria-label": a.staged_releases + " staged release" + (a.staged_releases === 1 ? "" : "s") + " pending for " + a.id },
-          warningIcon(), document.createTextNode(a.staged_releases + " staged")), "Open Releases for " + a.id);
+          a.staged_releases + " staged"), "Open Releases for " + a.id);
       }
     }
     drawHead(app);
@@ -2418,7 +2414,7 @@
       card.appendChild(el("p", { class: "muted" }, app.resources ? "This app reports no scheduled jobs." : "Refresh to check scheduled jobs."));
       return card;
     }
-    if (jobs.status && jobs.status !== "none") headBadges.appendChild(titled(badge(JOB_STATUS_LABEL[jobs.status] || jobs.status, jobs.status === "scheduled" ? "info" : jobs.status === "always-on-fallback" ? "warn" : ""), "Scheduling status: " + jobs.status + (jobs.status === "scheduled" ? " (wake or keep-awake is decided by host settings and app mode)" : "")));
+    if (jobs.status && jobs.status !== "none") headBadges.appendChild(titled(badge(JOB_STATUS_LABEL[jobs.status] || jobs.status, jobs.status === "scheduled" ? "info" : ""), "Scheduling status: " + jobs.status + (jobs.status === "scheduled" ? " (wake or keep-awake is decided by host settings and app mode)" : "")));
     if (jobs.running) headBadges.appendChild(badge(jobs.running + " running", "ok"));
     if (jobs.reason) card.appendChild(el("p", { class: "small muted" }, jobs.reason));
     var list = (jobs.jobs || []).map(function (job) { return { job: job, next: api.nextCronRun(job.expression) }; });
@@ -2466,11 +2462,11 @@
    * policies that apply. One selector and one history table serve both. */
 
   var BACKUP_TYPE_LABELS = { manual: "Manual", scheduled: "Scheduled", deploy: "Deploy" };
-  var BACKUP_TYPE_KINDS = { manual: "", scheduled: "info", deploy: "warn" };
+  var BACKUP_TYPE_KINDS = { manual: "", scheduled: "info", deploy: "" };
 
   function backupContents(variables, data) {
     var badges = [badge("Core", "")];
-    if (variables) badges.push(badge("Variables", "warn"));
+    if (variables) badges.push(badge("Variables"));
     if (data) badges.push(badge("Data", ""));
     return el.apply(null, ["td", { class: "backup-contents", "data-label": "Contents" }].concat(badges));
   }
@@ -2855,7 +2851,7 @@
       cell.appendChild(el("span", { class: "muted" }, "Not run yet"));
       return cell;
     }
-    var kind = s.last_result === "ok" ? "ok" : s.last_result === "failed" ? "bad" : "warn";
+    var kind = s.last_result === "ok" ? "ok" : s.last_result === "failed" ? "bad" : "";
     cell.appendChild(el("div", { class: "last-result-head" },
       badge(s.last_result === "ok" ? "OK" : s.last_result === "failed" ? "Failed" : "Skipped", kind),
       el("span", { class: "small muted" }, api.formatHostTime(s.last_run_at, offset))));
@@ -3633,7 +3629,7 @@
     if (rel.release_notes) details.appendChild(releaseNote(rel.release_notes));
 
     var runtime = el("td", { "data-label": "PocketBase" }, manifest.pocketbase || "—");
-    if (rel.runnable === false) runtime.appendChild(el("div", null, titled(badge("not runnable on " + app.pocketbase, "warn"), "This app runs PocketBase " + app.pocketbase + "; only releases built for it can be activated.")));
+    if (rel.runnable === false) runtime.appendChild(el("div", null, titled(badge("not runnable on " + app.pocketbase, "bad"), "This app runs PocketBase " + app.pocketbase + "; only releases built for it can be activated.")));
     var names = manifest.required_variables || [];
     var count = names.length ? badge(names.length + (names.length === 1 ? " variable" : " variables"), "info") : el("span", { class: "muted" }, "none");
     if (names.length) count.title = names.join("\n");
@@ -3890,7 +3886,7 @@
         });
         actions.appendChild(removeBtn);
       }
-      var kind = badge(h.kind, h.kind === "generated" ? "info" : h.kind === "retained" ? "warn" : "");
+      var kind = badge(h.kind, h.kind === "generated" ? "info" : "");
       kind.title = HOSTNAME_KIND_HELP[h.kind] || h.kind;
       var nameCell = el("td", { class: "mono" }, appHostnameLink(h.hostname));
       if (h.primary) nameCell.appendChild(document.createTextNode(" "));
@@ -4029,7 +4025,7 @@
       var tr = el("tr", null);
       var nameCell = el("td", null, el("span", { class: "mono" }, variable.name));
       if (variable.secret) nameCell.appendChild(document.createTextNode(" "));
-      if (variable.secret) nameCell.appendChild(badge("secret · write-only", "warn"));
+      if (variable.secret) nameCell.appendChild(badge("secret · write-only"));
       var updatedCell = datedCell(variable.updated_at, api.formatDateTime(variable.updated_at), "small muted");
       var actionsCell = el("td", { "data-label": "" }, deleteBtn);
       tr.appendChild(nameCell);
@@ -4088,7 +4084,7 @@
           }
           var entry = { name: name, value: newValue.value, secret: newSecret.checked };
           adds.push(entry);
-          var line = el("div", { class: "row" }, el("span", { class: "mono" }, name), entry.secret ? badge("secret · write-only", "warn") : el("span", { class: "small" }, entry.value), el("span", { class: "small muted" }, "(staged)"));
+          var line = el("div", { class: "row" }, el("span", { class: "mono" }, name), entry.secret ? badge("secret · write-only") : el("span", { class: "small" }, entry.value), el("span", { class: "small muted" }, "(staged)"));
           var removeBtn = el("button", { type: "button", class: "button small" }, "Remove");
           removeBtn.addEventListener("click", function () {
             adds = adds.filter(function (a) { return a !== entry; });
@@ -4408,7 +4404,6 @@
     copyBtn.addEventListener("click", copyPage);
     function entryLevelKind(level) {
       if (level === "error") return "bad";
-      if (level === "warn") return "warn";
       if (level === "info") return "info";
       return "";
     }
@@ -4582,7 +4577,6 @@
     copyBtn.addEventListener("click", copyPage);
     function entryLevelKind(level) {
       if (level === "error") return "bad";
-      if (level === "warn") return "warn";
       if (level === "info") return "info";
       return "";
     }
@@ -5289,8 +5283,7 @@
         var table = el("table", { class: "limits-table" });
         table.appendChild(el("tr", null, el("th", null, "Limit"), el("th", null, "Kind"), el("th", null, "Note")));
         status.limits.forEach(function (limit) {
-          var kindClass = limit.kind === "hard" ? "ok" : limit.kind === "unsupported" ? "bad" : "warn";
-          table.appendChild(el("tr", null, el("td", { class: "mono" }, limit.name), el("td", null, badge(limit.kind, kindClass)), el("td", { class: "small" }, limit.note)));
+          table.appendChild(el("tr", null, el("td", { class: "mono" }, limit.name), el("td", null, badge(limit.kind, limit.kind === "hard" ? "ok" : "")), el("td", { class: "small" }, limit.note)));
         });
         more.appendChild(el("div", { class: "table-wrap" }, table));
       }
@@ -5392,24 +5385,22 @@
       var deleteCell = el("td", { class: "key-flag" });
       if (scope.type === "host") {
         // D4/D5: a host key reaches the whole platform, so every column says so.
-        appsCell.appendChild(titled(badge("all apps", "info"), "Host key: every app and every host operation."));
-        createCell.appendChild(badge("unlimited", "warn"));
-        deleteCell.appendChild(badge("yes", "warn"));
+        appsCell.appendChild(titled(badge("all apps"), "Host key: every app and every host operation."));
+        createCell.appendChild(badge("unlimited"));
+        deleteCell.appendChild(el("span", { class: "key-flag-text" }, "yes"));
       } else if (scope.type === "apps") {
         // D60: the tooltip lists each app with its permissions, so a review needs no second request.
         var list = scope.apps || [];
         var countText = list.length === 1 ? "1 app" : list.length + " apps";
         var detail = list.map(function (entry) { return entry.app + ": " + permissionSummary(entry.permissions); });
-        appsCell.appendChild(titled(badge(countText, "info"), detail.length ? detail.join("\n") : "No apps yet."));
+        appsCell.appendChild(titled(badge(countText), detail.length ? detail.join("\n") : "No apps yet."));
         // D64: the optional duties.
-        createCell.appendChild(duties.create_apps
-          ? badge(duties.unlimited ? "unlimited" : "up to " + duties.max_apps, "warn")
-          : el("span", { class: "muted" }, "no"));
-        deleteCell.appendChild(duties.delete_apps ? badge("yes", "warn") : el("span", { class: "muted" }, "no"));
+        createCell.appendChild(duties.create_apps ? badge(duties.unlimited ? "unlimited" : "up to " + duties.max_apps) : el("span", { class: "muted" }, "no"));
+        deleteCell.appendChild(el("span", { class: "key-flag-text" }, duties.delete_apps ? "yes" : "no"));
       } else {
-        appsCell.appendChild(titled(badge("1 app", "info"), "app: " + (scope.app || "?")));
+        appsCell.appendChild(titled(badge("1 app"), "app: " + (scope.app || "?")));
         createCell.appendChild(el("span", { class: "muted" }, "no"));
-        deleteCell.appendChild(el("span", { class: "muted" }, "no"));
+        deleteCell.appendChild(el("span", { class: "key-flag-text" }, "no"));
       }
       // D77: on by default; the environment-supplied key cannot be switched off.
       var enabledCell = el("td", { class: "key-flag" });
@@ -5442,7 +5433,7 @@
       var actionBox = el("div", { class: "key-actions" });
       var actionCell = el("td", { "data-label": "" }, actionBox);
       if (stubs) {
-        actionBox.appendChild(key.revoked_at ? badge("revoked", "bad") : badge("expired", "warn"));
+        actionBox.appendChild(badge(key.revoked_at ? "revoked" : "expired"));
         // D63: the environment-owned row comes back on the next start, so it has no delete.
         if (!key.supplied) {
           var deleteBtn = el("button", { type: "button", class: "button danger small" }, "Delete");

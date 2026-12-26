@@ -748,7 +748,9 @@
     var s = st || {};
     var off = s.mode === "disabled";
     var running = !off && s.runtime === "running";
-    var kind = off ? "bad" : running && s.health === "degraded" ? "warn" : running && s.health === "ok" ? "ok" : "";
+    /* Only a healthy running app is green; every other state is plain neutral, so
+       orange, amber and red stay reserved for things that need action (alerts). */
+    var kind = running && s.health === "ok" ? "ok" : "";
     var text = off ? "disabled" : running ? (s.health === "degraded" ? "unhealthy" : "running") : s.runtime || "unknown";
     var detail = s.lifecycle === "deployed" ? "" : s.lifecycle || "";
     if (s.health === "start_failed" || s.health === "degraded") {
