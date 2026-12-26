@@ -7,8 +7,12 @@ Releases publish the image for linux/amd64 and linux/arm64 to
 README quick start pulls `latest`; the product is in development until the
 first release is tagged.
 
-## V1 candidate (decisions D1–D141)
+## V1 candidate (decisions D1–D142)
 
+- **Security: importing can no longer grant host-only settings (D142).** A key with only Create
+  apps could import an archive that turned on LAN egress, the public PocketBase dashboard or other
+  host settings. Such imports now get the host's app defaults. Host imports are unchanged. Review
+  apps that an app-set key imported earlier.
 - **Cron timezones are no longer slept through (D141).** An app that calls
   `$app.cron().setTimezone()` is kept awake while it has jobs; before, it could be woken at the UTC
   time and miss them.

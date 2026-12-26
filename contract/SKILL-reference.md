@@ -463,8 +463,8 @@ public internet egress on, LAN egress off, PocketBase admin UI off,
 `on-demand`, idle timeout 300 s, execution timeout 30 s, and unlimited storage
 and memory. These values are copied into a new app's own platform settings;
 changing host defaults does not alter existing apps. Host admins can still
-override every setting per app. Imports and restores retain their existing
-archive/security behavior.
+override every setting per app. Restores and host imports apply the archived settings;
+an app-set key's import gets these defaults instead, keeping only the archived mode (D142).
 
 `application_defaults.managed_access` (D110, default on) decides whether a new
 app gets the platform-managed PocketBase account; `POST /api/v1/apps` accepts
@@ -664,8 +664,10 @@ An archive is the one portable form of an app: the same ZIP a backup writes.
    another app routes is a `409 hostname_taken` that lists every conflict.
 3. The response is an undeployed app with its active source release stored as an inactive
    release. Use the ordinary activation endpoint. Native users and data are preserved when
-   the archive held them (an archive without data imports an empty database), egress and
-   native admin access default off, and scheduled jobs are rediscovered on activation.
+   the archive held them (an archive without data imports an empty database), and scheduled
+   jobs are rediscovered on activation. A host key's import keeps the archived platform
+   settings, network grants included, unless `security` overrides them. An app-set key's
+   import keeps only the mode and takes the host's app defaults for the rest (D142).
    Issue fresh app keys on the destination.
 
 ## Backups and same-app restore (D59, D80, D83)

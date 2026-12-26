@@ -748,6 +748,25 @@ pub(crate) fn pending_json(c: &rusqlite::Connection, id: &str) -> Value {
     })
 }
 
+/// D142: have the D111 loop create or remove the managed account of an app just imported
+/// with data whose archived choice differs from the one recorded for it.
+pub(crate) fn queue_access_change(
+    c: &rusqlite::Connection,
+    id: &str,
+    enable: bool,
+) -> rusqlite::Result<()> {
+    let marker = Pending {
+        target: enable,
+        stage: 0,
+        clear_smtp: false,
+        attempts: 0,
+        retry_at: 0,
+        error: None,
+        attention: false,
+    };
+    write_pending(c, id, &marker)
+}
+
 /// D111: record the desired state and the pending marker in one transaction, before any
 /// account, process or credential changes. Returns whether there is work to do. Disabling
 /// is complete for the platform at this commit: the choice is off and grants, the stored

@@ -361,6 +361,8 @@ class LocalBackups(unittest.TestCase):
             secret = "app-value-for-disaster-recovery"
             self.assertEqual(gw.set_vars("notes", {"NOTES_SECRET": {"value": secret, "secret": True}})[0], 200)
             write_data(data, "recover-me")
+            self.assertEqual(gw.set_vars("notes", {"PLATFORM_LAN_EGRESS": {"value": "on"},
+                                                   "PLATFORM_IDLE_TIMEOUT": {"value": "777"}})[0], 200)
             (data / "storage/zeros").write_bytes(bytes(2 * 1024 * 1024))
             self.assertEqual(gw.api("GET", dest)[2], {"storage": "local_zip", "configured": False})
             local = gw.api("POST", history, {})[2]
@@ -499,6 +501,10 @@ class LocalBackups(unittest.TestCase):
             s, _, imported = fresh.api("POST", snapshots + "/" + found[-1]["id"] + "/import", {})
             self.assertEqual(s, 201, imported)
             self.assertEqual(self.settings(fresh)["backups"], [])
+            # D142: a host recovery keeps the archived security settings.
+            restored = {v["name"]: v["value"]
+                        for v in fresh.api("GET", "/api/v1/apps/notes/variables")[2]["variables"]}
+            self.assertEqual((restored["PLATFORM_LAN_EGRESS"], restored["PLATFORM_IDLE_TIMEOUT"]), ("on", "777"))
             self.assertEqual(fresh.activate("notes", "1.0.0")[0], 200)
             self.assertEqual(fresh.api("POST", history, {})[0], 201)
             after = fresh.api("GET", snapshots)[2]["snapshots"]

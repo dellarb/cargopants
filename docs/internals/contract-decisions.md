@@ -26,7 +26,7 @@ record it changes in the same commit.
 - [Isolation and outbound network](#isolation-and-outbound-network): [D35](#d35--egress-the-agreed-public-only-fallback-toggle), [D38](#d38--capability-matrix), [D39](#d39--egress-broker-readiness-and-post-ready-broker-exit), [D49](#d49--portable-application-isolation), [D52](#d52--devshm-stays-shared-without-landlock-the-bootstrap-rewrite-was-rejected), [D66](#d66--optional-lan-egress-a-per-app-extension-of-the-same-broker), [D68](#d68--penetration-test-remediation-2026-12-13-fixes-sandbox-metadata-limits-and-the-trust-model)
 - [Logs](#logs): [D31](#d31--logs-what-is-retained-and-counted-i14), [D34](#d34--internal-event-types-recorded-only-delivery-is-d41), [D74](#d74--pocketbases-own-log-is-readable-host-only-and-read-only), [D82](#d82--a-native-log-read-runs-as-the-app-never-as-the-gateway-amends-d74), [D120](#d120--the-host-log-extends-d31-d55)
 - [Notifications and mail](#notifications-and-mail): [D41](#d41--notifications-sealed-host-settings-and-bounded-delivery), [D48](#d48--notification-delivery-bounded-retries-and-honest-counters), [D108](#d108--opt-in-managed-mail-relay-extends-d35-d42-d66), [D125](#d125--one-smtp-client-amends-d41-d48), [D134](#d134--a-fixed-list-of-alerts-one-short-message-three-simple-channels-supersedes-d56-d57-d73-amends-d41-d48-d120-d125)
-- [Backup, restore and import](#backup-restore-and-import): [D18](#d18--import-collisions-amended-by-d80), [D59](#d59--local-zip-backups-with-a-deliberate-staged-same-app-restore), [D80](#d80--lossless-application-zip-supersedes-d17-and-amends-d6-d18-d42-d59-d66-and-d70), [D81](#d81--a-restore-rebuilds-its-release-from-the-archive-amends-d59-and-d80), [D83](#d83--backup-policy-belongs-to-the-host-amends-d59-and-d80), [D93](#d93--import-on-an-apps-page-attaches-the-archive-to-that-app-amends-d80), [D106](#d106--host-backup-destination-and-independent-recovery-extends-d59-d80-d83), [D112](#d112--portable-snapshot-identity-and-blocking-deploy-backups-supersedes-d107-extends-d80-d93-and-d106), [D113](#d113--one-backup-identity-block-in-the-archive-and-in-restic-tags-extends-d80-d106-and-d112), [D133](#d133--large-backups-and-a-size-check-before-the-app-stops-amends-d59-d84-d112)
+- [Backup, restore and import](#backup-restore-and-import): [D18](#d18--import-collisions-amended-by-d80), [D59](#d59--local-zip-backups-with-a-deliberate-staged-same-app-restore), [D80](#d80--lossless-application-zip-supersedes-d17-and-amends-d6-d18-d42-d59-d66-and-d70), [D81](#d81--a-restore-rebuilds-its-release-from-the-archive-amends-d59-and-d80), [D83](#d83--backup-policy-belongs-to-the-host-amends-d59-and-d80), [D93](#d93--import-on-an-apps-page-attaches-the-archive-to-that-app-amends-d80), [D106](#d106--host-backup-destination-and-independent-recovery-extends-d59-d80-d83), [D112](#d112--portable-snapshot-identity-and-blocking-deploy-backups-supersedes-d107-extends-d80-d93-and-d106), [D113](#d113--one-backup-identity-block-in-the-archive-and-in-restic-tags-extends-d80-d106-and-d112), [D133](#d133--large-backups-and-a-size-check-before-the-app-stops-amends-d59-d84-d112), [D142](#d142--an-app-creating-keys-import-takes-the-hosts-defaults-amends-d18-d80-d83-and-d110)
 - [Superseded](#superseded): [D17](#d17--export-passphrase-and-format-superseded-by-d80), [D56](#d56--granular-opt-in-notifications-reuse-the-d41-selector-transports-and-bounds-superseded-by-d134), [D57](#d57--each-connector-selects-its-own-events-the-old-global-list-stays-as-a-fallback-superseded-by-d134), [D73](#d73--telegram-messages-are-formatted-the-other-channels-keep-the-plain-body-superseded-by-d134), [D94](#d94--trusted-add-ons-and-the-private-pdf-reader-channel-superseded-by-d103), [D103](#d103--remove-the-bundled-extension-runtime-supersedes-the-extension-decisions), [D107](#d107--fast-deploy-with-zip-fallback-superseded-by-d112)
 
 ## Conventions and naming
@@ -1372,7 +1372,8 @@ import and restore of an older archive keeps its behavior, and no write path oth
   that leaves data alone keeps the app's. Restoring a backup that holds the managed account
   into an app with access off is refused (`422 restore_failed` naming the cause; create access
   first), so a restore cannot recreate it unnoticed. A restore that ends access also ends grants and mail.
-  An import without data of an off archive provisions no managed account.
+  A host's import without data of an off archive provisions no managed account. An app-set
+  key's import follows the host default, not the archive (D142).
 
 ### D111 — Resumable managed-access changes (extends D110, D108, D13)
 
@@ -3828,7 +3829,8 @@ can only be downloaded, because it may lack credentials.
 - Always carry the active release tree, release note, runtime version, app
   configuration (backup policy belongs to the host, D83). Hostnames come from the destination (D51).
   Explicit `security` overrides for `admin_ui`, `egress` and `lan_egress` take
-  precedence. Otherwise the archived settings apply, including network grants.
+  precedence. Otherwise a restore and a host's import apply the archived settings,
+  including network grants. An app-set key's import does not (D142).
 - Data and Variables default on for capture. Restore and import default to all
   available parts. Variables carries ordinary and secret values in `variables.json`.
   Data carries the complete unchanged `pb_data/` and, for apps with a managed
@@ -3912,12 +3914,11 @@ format and restore are unchanged (D80, D81).
   schedule keeps what it made. Scheduled archives that predate schedules have no
   schedule ID and are therefore never pruned by one; pre-activation archives count as
   Deploy.
-- **Permissions.** Host keys alone read or change schedules and the deploy policy and
-  run Run Now. An app key with Administer on an app (D69) manages that app's backups
-  completely, any type (read, create, download, restore, edit notes, delete), and sees
-  the policies that cover the app without their app lists; it cannot change them. Import
-  as a new app uses the existing create duty (D64) and the same restrictions as app
-  creation. No new permission or role exists.
+- **Permissions.** Host keys alone read or change schedules and the deploy policy, run
+  Run Now, and manage any app's backups and restores (D127 removed the app-key
+  Administer grant this bullet once named). Import as a new app uses the existing
+  create duty (D64) and the same restrictions as app creation (D142). No new
+  permission or role exists.
 - **Migration.** Per-app settings are dropped and the deploy policy is seeded with its
   defaults; old interval schedules are not converted. Existing archives stay. Archive
   metadata that still carries `backup_settings` is accepted and ignored, new archives do
@@ -4004,8 +4005,8 @@ The host floor applies before and during archive staging and extraction
 (D32), with 4 KiB per entry or directory of headroom before extraction.
 The configured app allowance applies to the staged app tree before publish
 (`507 storage_allowance_exceeded`), excluding the temporary input ZIP.
-Import never inherits host policy beyond re-validating settings on the
-destination.
+A host's import inherits no host policy beyond re-validating the archived settings on the
+destination. An app-set key's import takes the host's app defaults instead (D142).
 
 ### D93 — Import on an app's page attaches the archive to that app (amends D80)
 
@@ -4013,7 +4014,7 @@ destination.
   form (no new ID, hostnames or superuser, no name clash). `POST /api/v1/apps/{id}/backups/import`
   takes one `archive` part, verifies it as a stored backup is verified (D80, D84) and records it
   as a backup of **that** app, with the type its metadata names and notes `Imported from <file>`.
-  It needs Administer on the app (host, or an app key), like every other backup call (D83).
+  It needs host authority, like every other backup call (D127).
 - **Same app only.** An archive whose metadata names another app is `422 validation_failed`; the
   message points to `POST /imports`, which keeps creating new apps and never overwrites (D18).
   The same name is the point, so it is never a conflict.
@@ -4157,3 +4158,22 @@ UUID without granting execution. See [production](../reference/production.md#cus
 - **Daylight saving is PocketBase's.** Its ticker matches the local wall
   clock of each real minute, so a time skipped in spring does not run that
   day and a time repeated in autumn runs twice. Nothing is replayed.
+
+### D142 — An app-creating key's import takes the host's defaults (amends D18, D80, D83 and D110)
+
+- **The gap.** `POST /api/v1/imports` applied an archive's `PLATFORM_*` settings for every
+  caller, so a key with only Create apps could obtain LAN egress, a public native dashboard
+  or other host-only settings it can set neither at creation nor through the variables API.
+- **Host import and Restic recovery** keep the archived settings (explicit `security`
+  overrides still win), so moving an app between hosts needs no reconfiguration.
+- **App-set key import** reads one archived setting, `PLATFORM_MODE`, which such a key may
+  also choose at creation. No other archived `PLATFORM_*` value is read, including ones added
+  in future. The app gets the host's current application defaults through the same code as
+  `POST /api/v1/apps`; the storage check uses the default allowance. `hostnames`, `security`
+  and `superuser` stay `403 forbidden_scope`, and custom releases stay refused (D135).
+- **Managed access** follows the host default too. With Data, where the archive's recorded
+  choice differs, the D111 resumable change creates or removes the managed account after the
+  import (`managed_access_pending` shows it).
+- **Unchanged.** Releases, `pb_data`, ordinary variables and secrets are imported as before.
+  Apps imported before this change keep their settings; a host should review any that an
+  app-set key imported.

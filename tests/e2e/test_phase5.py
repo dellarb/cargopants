@@ -460,6 +460,114 @@ class Portability(unittest.TestCase):
                                       {"email": "fresh@example.test", "password": "synthetic-superuser-pw-1"}, key=DEST_KEY)
                     self.assertEqual(s, 201, b)
 
+    def test_app_creating_key_imports_take_host_defaults_not_archived_settings(self):
+        """D142: a Create apps key gains nothing from an archive's host-only settings;
+        a host key's import of the same archive still carries them."""
+        with Workdir() as root:
+            src = self.gateway(root / "source")
+            self.setup_notes(src)
+            self.assertEqual(src.set_vars("notes", {
+                "PLATFORM_MODE": {"value": "always-on"}, "PLATFORM_EXEC_TIMEOUT": {"value": "99"},
+                "PLATFORM_EGRESS": {"value": "off"}, "PLATFORM_NOTIFY": {"value": "off"},
+                "PLATFORM_STORAGE_ALLOWANCE": {"value": "1073741824"}})[0], 200)
+
+            def settings(gw, app, key):
+                s, _, b = gw.api("GET", f"/api/v1/apps/{app}/variables", key=key)
+                self.assertEqual(s, 200, b)
+                return {v["name"]: v["value"] for v in b["variables"]
+                        if v["reserved"] and not v["read_only"]}
+
+            archived = settings(src, "notes", BOOTSTRAP)
+            # Over the smallest allowance a host can set, for the last check.
+            storage = src.data / "apps/notes/pb_data/storage"
+            storage.mkdir(exist_ok=True)
+            (storage / "filler").write_bytes(bytes(2 * 1024 * 1024))
+            status, _, on_blob = export(src)
+            self.assertEqual(status, 200)
+            s, _, b = src.api("PUT", "/api/v1/apps/notes/managed-access", {"enabled": False})
+            self.assertEqual(s, 200, b)
+            status, _, off_blob = export(src)
+            self.assertEqual(status, 200)
+            src.stop()
+
+            dst = self.gateway(root / "destination", DEST_BASE, DEST_KEY)
+            defaults = {"egress": True, "lan_egress": False, "admin_ui": False, "managed_access": True,
+                        "mode": "on-demand", "idle_timeout": 600, "exec_timeout": 45,
+                        "storage_allowance": "2147483648", "memory_limit": "536870912"}
+
+            def set_defaults(**changes):
+                s, _, b = dst.api("PATCH", "/api/v1/host/settings",
+                                  {"application_defaults": {**defaults, **changes}}, key=DEST_KEY)
+                self.assertEqual(s, 200, b)
+
+            set_defaults()
+            s, _, b = dst.api("POST", "/api/v1/keys", {"name": "creator", "scope": {
+                "type": "apps", "apps": [], "app_management": {"create_apps": True, "max_apps": 10}}},
+                key=DEST_KEY)
+            self.assertEqual(s, 201, b)
+            key = b["token"]
+            s, _, b = dst.api("POST", "/api/v1/apps", {"id": "plain", "mode": "always-on"}, key=key)
+            self.assertEqual(s, 201, b)
+            created = settings(dst, "plain", DEST_KEY)
+            self.assertNotEqual(created, archived)
+
+            for override in ({"security": {"lan_egress": "on"}}, {"security": {}}, {"hostnames": []},
+                             {"superuser": {"email": "x@example.test", "password": USER_PASSWORD}}):
+                status, _, b = import_app(dst, on_blob, key=key, id="refused", data=False, **override)
+                self.assertEqual((status, code(b)), (403, "forbidden_scope"), b)
+            self.assertEqual(dst.api("GET", "/api/v1/apps/refused", key=DEST_KEY)[0], 404)
+
+            # A setting this gateway has never heard of is not read either.
+            with zipfile.ZipFile(io.BytesIO(on_blob)) as z:
+                meta = json.loads(z.read("backup.json"))
+            crafted = rebuild_zip(on_blob, meta_patch={"platform_settings": {
+                **meta["platform_settings"], "PLATFORM_FUTURE_GRANT": "on"}})
+            for name, data in (("copy-data", True), ("copy-fresh", False)):
+                status, _, imported = import_app(dst, crafted, key=key, id=name, data=data)
+                self.assertEqual(status, 201, imported)
+                self.assertEqual(imported["managed_access"], True)
+                self.assertEqual(settings(dst, name, DEST_KEY), created)
+                self.assertEqual(dst.set_vars(name, {"PLATFORM_LAN_EGRESS": {"value": "on"}}, key)[0], 403)
+                s, _, b = dst.api("GET", f"/api/v1/apps/{name}/variables", key=key)
+                ordinary = {v["name"]: (v["value"], v["secret"]) for v in b["variables"] if not v["reserved"]}
+                self.assertEqual(ordinary, {"NOTES_GREETING": ("portable hello", False),
+                                            "NOTES_SECRET": (None, True)})
+                s, _, b = dst.activate(name, "1.0.0", key)
+                self.assertEqual(s, 200, b)
+            status, _, imported = import_app(dst, on_blob, id="hosted")
+            self.assertEqual(status, 201, imported)
+            self.assertEqual(settings(dst, "hosted", DEST_KEY), archived)
+
+            def superusers(name):
+                host = f"{name}.{DEST_BASE}"
+                self.assertEqual(dst.set_vars(name, {"PLATFORM_ADMIN_UI": {"value": "on"}}, DEST_KEY)[0], 200)
+                self.assertEqual(dst.host(host)[0], 200)
+                s, _, auth = http(dst.port, "POST", "/api/collections/_superusers/auth-with-password", host,
+                                  {"identity": "admin@example.test", "password": SUPERUSER_PASSWORD})
+                self.assertEqual(s, 200, auth)
+                s, _, listed = http(dst.port, "GET", "/api/collections/_superusers/records", host,
+                                    headers={"Authorization": auth["token"]})
+                self.assertEqual(s, 200, listed)
+                return len(listed["items"])
+
+            # The managed account that came with the data follows the host's choice as well.
+            for name, blob, enabled, accounts in (("turned-off", on_blob, False, 1),
+                                                  ("turned-on", off_blob, True, 2)):
+                set_defaults(managed_access=enabled)
+                status, _, imported = import_app(dst, blob, key=key, id=name)
+                self.assertEqual(status, 201, imported)
+                self.assertEqual(imported["managed_access"], enabled)
+                wait_for(lambda: dst.api("GET", f"/api/v1/apps/{name}", key=DEST_KEY)[2]
+                         ["managed_access_pending"] is None, seconds=30, what="managed access settled")
+                s, _, b = dst.activate(name, "1.0.0", DEST_KEY)
+                self.assertEqual(s, 200, b)
+                self.assertEqual(superusers(name), accounts)
+
+            # The host's storage allowance is the one enforced, not the archived one.
+            set_defaults(storage_allowance="1048576")
+            status, _, b = import_app(dst, on_blob, key=key, id="too-big")
+            self.assertEqual((status, code(b)), (507, "storage_allowance_exceeded"), b)
+
     def test_rejected_restores_clean_staging_and_preserve_sibling(self):
         with Workdir() as root:
             src = self.gateway(root / "source")

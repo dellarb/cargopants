@@ -106,7 +106,7 @@ required key switch. App-key discovery is independent of switches.
 | GET | /api/v1/apps/{id}/backups/{backup}/download | – | ✓ | – | 11 | streams the private plaintext ZIP including selected credentials (D80) | |
 | DELETE | /api/v1/apps/{id}/backups/{backup} | – | ✓ | – | 11 | removes one archive of any type (D80, D83) | |
 | POST | /api/v1/apps/{id}/restores | – | ✓ | – | 11 | manual, confirmed restore of this app's archive, data and variables optional (D59, D80) | |
-| POST | /api/v1/imports | – | ✓ | ✓ | 5 | staged new app with selected data and variables; an app-set key needs the create duty and cannot set hostnames, security overrides or a superuser (D18, D51, D80, D83) | |
+| POST | /api/v1/imports | – | ✓ | ✓ | 5 | staged new app with selected data and variables; an app-set key needs the create duty and cannot set hostnames, security overrides or a superuser, and gets the host's app defaults instead of archived platform settings (mode excepted) (D18, D51, D80, D83, D142) | |
 | GET | /api/v1/apps/{id}/pocketbase/collections | – | ✓ | ✓ | 10 | D127 | data_access |
 | POST | /api/v1/apps/{id}/pocketbase/identity/rotate | – | ✓ | – | 10 | D42 |  |
 | GET | /api/v1/apps/{id}/pocketbase/records/{collection} | – | ✓ | ✓ | 10 | D42 | data_access |

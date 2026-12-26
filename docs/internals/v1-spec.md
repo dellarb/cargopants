@@ -431,6 +431,8 @@ GET    /api/v1/apps/{id}/logs
     key. Variables includes ordinary and secret values. Both default on.
     ZIPs are plaintext. Protect them as credentials. Exclude host secrets,
     management keys, host permissions and external storage objects (D80).
+  - A host's import keeps the archived settings. An app-creating key's import
+    keeps only the mode and takes the host's app defaults (D142).
   - Import verifies integrity, compatibility, paths and limits, and stages
     before publishing. A collision is rejected unless an explicit new ID or
     custom hostnames are supplied; archived hostnames are never claimed.

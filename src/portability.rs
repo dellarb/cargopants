@@ -106,14 +106,6 @@ pub(crate) fn config_changes(
     Ok(changes)
 }
 
-/// D110: whether an archive's recorded choice leaves managed access on (the default).
-fn archived_managed_access(changes: &[db::VarChange]) -> bool {
-    !changes.iter().any(|c| {
-        c.name == db::MANAGED_ACCESS_VAR
-            && matches!(&c.op, db::VarOp::Set { value: Some(v), .. } if v == "off")
-    })
-}
-
 fn invalid(message: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "archive_invalid", message)
 }
@@ -455,6 +447,10 @@ struct Imported {
     release: db::ReleaseRow,
     identity: Option<db::StoredIdentity>,
     data: bool,
+    /// D110: the managed-access choice recorded in the archive (unset is on).
+    archived_managed: bool,
+    /// D142: an app-set key's import, which takes the host's defaults like creation.
+    host_policy: bool,
     /// D84: the archive's runtime; the imported app is pinned to exactly this version.
     pocketbase: String,
 }
@@ -501,6 +497,7 @@ fn import_settings(
     p: &Platform,
     options: &ImportOptions,
     unpacked: archive::Unpacked,
+    host_policy: bool,
 ) -> Result<Imported, ApiError> {
     let archive::Unpacked {
         metadata,
@@ -517,6 +514,14 @@ fn import_settings(
         .remove("PLATFORM_MODE")
         .filter(|m| Mode::parse(m).is_some())
         .ok_or_else(|| invalid("the archived app mode is missing or invalid"))?;
+    let archived_managed = settings
+        .get(db::MANAGED_ACCESS_VAR)
+        .is_none_or(|v| v != "off");
+    // D142: mode is the one archived setting an app-set key may also choose at creation.
+    // Everything else is host-only, settings added later included, so none of it is read.
+    if host_policy {
+        settings.clear();
+    }
     let storage_allowance = settings
         .get("PLATFORM_STORAGE_ALLOWANCE")
         .and_then(|v| v.parse().ok());
@@ -535,6 +540,8 @@ fn import_settings(
         release,
         identity,
         data: metadata.data,
+        archived_managed,
+        host_policy,
         pocketbase: metadata.pocketbase,
     })
 }
@@ -550,6 +557,7 @@ async fn import_app(
     let app = Stage::new(&p, stage.path(), "app-")?;
     let deadline = Instant::now() + WORK_TIMEOUT;
     let permit = validation_slot(deadline).await?;
+    let host_policy = creator.is_some();
     let (app, stage, options, imported) = tokio::task::spawn_blocking({
         let p = p.clone();
         move || {
@@ -569,7 +577,7 @@ async fn import_app(
                     Some(crate::isolation::SCRATCH_ID),
                 )?;
             }
-            let imported = import_settings(&p, &options, unpacked)?;
+            let imported = import_settings(&p, &options, unpacked, host_policy)?;
             drop(permit);
             archive::check_deadline(deadline)?;
             fs::remove_file(archive_path).map_err(io_error)?;
@@ -587,8 +595,22 @@ async fn import_app(
         release,
         identity,
         data,
+        archived_managed,
+        host_policy,
         pocketbase,
     } = imported;
+    // D142: the host's current defaults, exactly as for a newly created app.
+    let (managed_access, storage_allowance) = if host_policy {
+        let defaults =
+            p.db.run(|c| Ok::<_, ApiError>(db::host_settings(c)?.application_defaults))
+                .await?;
+        (
+            defaults.managed_access,
+            defaults.storage_allowance.parse().ok(),
+        )
+    } else {
+        (archived_managed, storage_allowance)
+    };
     if crate::custom::declared(&release.manifest) && (creator.is_some() || !data) {
         return Err(ApiError::validation(
             "custom imports require host authority and archived data",
@@ -643,7 +665,7 @@ async fn import_app(
             }
         }
         // D110: an archive taken from an app with managed access off stays off.
-        if archived_managed_access(&changes) {
+        if managed_access {
             Some(
                 crate::delegated::provision_new_identity(&p, &id, uid, &pocketbase, app.path())
                     .await?,
@@ -687,7 +709,7 @@ async fn import_app(
                 db::AppInsertOptions {
                     uid,
                     pocketbase: &pocketbase,
-                    apply_host_defaults: false,
+                    apply_host_defaults: host_policy,
                 },
             )
             .map_err(create_error)?;
@@ -705,6 +727,13 @@ async fn import_app(
                 _ => invalid("invalid imported app settings"),
             })?;
             db::insert_release_row(&tx, &idc, &release)?;
+            if host_policy {
+                db::set_managed_access(&tx, &idc, managed_access)?;
+                // D142: an account that came with the data follows the host's choice too.
+                if data && managed_access != archived_managed {
+                    crate::delegated::queue_access_change(&tx, &idc, managed_access)?;
+                }
+            }
             archive::check_deadline(deadline)?;
             p.check_physical_space(commit_headroom)?;
             archive::sync_dir(app.path())?;
@@ -767,6 +796,13 @@ fn check_allowance(app: &Path, allowance: Option<u64>) -> Result<(), ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn archived_managed_access(changes: &[db::VarChange]) -> bool {
+        !changes.iter().any(|c| {
+            c.name == db::MANAGED_ACCESS_VAR
+                && matches!(&c.op, db::VarOp::Set { value: Some(v), .. } if v == "off")
+        })
+    }
 
     #[test]
     fn an_archived_managed_access_choice_is_carried_and_never_a_writable_setting() {
