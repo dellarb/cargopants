@@ -258,10 +258,11 @@ first-time deployers a cycle:
   read `GET /api/v1/apps/$APP/logs?source=app&level=error`. Only management API
   errors have the `{"error": {...}}` shape (section 6).
 - **Reach your app without DNS or TLS.** The gateway routes by `Host`. If you
-  can reach its listener (ask the operator for the address), run
-  `curl -H "Host: <app hostname>" http://<gateway>/api/health` to confirm the
-  app is up before blaming routing. The app's hostnames are in
-  `GET /api/v1/apps/$APP`.
+  can reach the gateway's own port (ask the operator for the address; the public
+  HTTPS proxy will not do), run
+  `curl -H "Host: <app hostname>" http://<gateway>:<port>/api/health`. Only a body
+  saying `API is healthy.` shows the app is up; a redirect or an empty `200` does
+  not. The app's hostnames are in `GET /api/v1/apps/$APP`.
 
 ## 3. Upload, then activate
 

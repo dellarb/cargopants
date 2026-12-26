@@ -26,7 +26,9 @@ Read `caller`:
 - `scope.app` or `scope.apps`: the only apps you can reach. Others answer `404 app_not_found`.
 - `effective_permissions`, or `effective_apps` per app: `upload_releases` stages a
   release, `deploy` makes it live, `data_access` reads and writes records.
-- `scope.app_management.create_apps`: if `true`, you may create apps.
+- `scope.app_management.create_apps`: if `true`, you may create apps. Each app you
+  create gets `upload_releases` and `deploy`. Until you have one, an empty
+  `effective_apps` is normal.
 
 ## 2. Create an app, then deploy
 
