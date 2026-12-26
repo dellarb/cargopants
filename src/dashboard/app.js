@@ -5759,7 +5759,6 @@
         el("label", { class: "checkbox-line" }, createAppsBox, document.createTextNode(" Create apps")),
         limitWrap),
       el("label", { class: "checkbox-line" }, deleteAppsBox, document.createTextNode(" Delete apps")));
-    createAppsBox.addEventListener("change", function () { limitWrap.hidden = !createAppsBox.checked; });
     // D64: pick existing apps, or create one that replaces the wizard window (the
     // dialog scrolls, and the grid needs the room). An app made there is a real host app
     // (the same call the Apps page makes) and stays even if the wizard is cancelled.
@@ -5900,6 +5899,8 @@
     function updateFields() {
       dutiesWrap.hidden = !isAppKey;
       appsWrap.hidden = !isAppKey;
+      // The cap belongs to Create apps; an edit that already holds it shows it at once.
+      limitWrap.hidden = !isAppKey || !createAppsBox.checked;
       expiryWrap.hidden = expirySelect.value !== "at";
       createBtn.textContent = editing ? "Save changes" : "Create key";
     }
@@ -5918,6 +5919,7 @@
       hostWarning, nameField, expiryField, dutiesWrap, appsWrap);
     var form = el("form", null, fields, alertSlot, el("div", { class: "modal-actions" }, cancel, createBtn));
     updateFields();
+    createAppsBox.addEventListener("change", updateFields);
     cancel.addEventListener("click", function () { dialog.close(); });
     dialog.addEventListener("cancel", function (event) {
       // While the New app pane is up, Escape returns to the wizard instead of closing it
