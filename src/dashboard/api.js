@@ -497,6 +497,54 @@
     return String(Math.round(n * SIZE_UNITS[unit]));
   }
 
+  /* D144: the host setting `timezone`. Set, every time is shown and typed in it; null keeps
+     the browser's zone (and the server's offset for schedule times). */
+  var hostZone = null;
+
+  function setTimeZone(zone) {
+    hostZone = null;
+    if (!zone) return;
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: zone });
+      hostZone = zone;
+    } catch (e) {
+      // A zone this browser does not know: keep its own.
+    }
+  }
+
+  function zoned(options) {
+    if (hostZone) options.timeZone = hostZone;
+    return options;
+  }
+
+  // The wall clock of an instant in the host zone, as if it were UTC.
+  function zoneWall(ms) {
+    var p = {};
+    new Intl.DateTimeFormat("en-US", {
+      timeZone: hostZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit",
+    }).formatToParts(new Date(ms)).forEach(function (part) { p[part.type] = Number(part.value); });
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
+  }
+
+  /* An RFC 3339 timestamp as a `datetime-local` value. */
+  function toLocalInput(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    if (hostZone) return new Date(zoneWall(d.getTime())).toISOString().slice(0, 16);
+    return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) +
+      "T" + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+  }
+
+  /* A `datetime-local` value back to the instant it names; an invalid Date when it is not one. */
+  function fromLocalInput(value) {
+    if (!hostZone) return new Date(value);
+    var wall = Date.parse(value + "Z");
+    if (isNaN(wall)) return new Date(NaN);
+    var guess = wall - (zoneWall(wall) - wall);
+    return new Date(wall - (zoneWall(guess) - guess));
+  }
+
   function formatDateTime(iso) {
     if (!iso) return "—";
     var d = new Date(iso);
@@ -504,10 +552,10 @@
     // Local time, no zone suffix: every reading on a page shares one zone, so
     // repeating "GMT+8" beside each one is noise rather than information.
     try {
-      return d.toLocaleString(undefined, {
+      return d.toLocaleString(undefined, zoned({
         year: "numeric", month: "short", day: "numeric",
         hour: "2-digit", minute: "2-digit", second: "2-digit",
-      });
+      }));
     } catch (e) {
       return d.toISOString().slice(0, 19).replace("T", " ");
     }
@@ -536,7 +584,7 @@
     var d = new Date(iso);
     if (isNaN(d.getTime())) return String(iso);
     try {
-      return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+      return d.toLocaleDateString(undefined, zoned({ year: "numeric", month: "short", day: "numeric" }));
     } catch (e) {
       return d.toISOString().slice(0, 10);
     }
@@ -788,7 +836,7 @@
   function formatHostTime(iso, offsetSeconds) {
     var t = Date.parse(iso);
     if (isNaN(t)) return String(iso || "");
-    var d = new Date(t + (offsetSeconds || 0) * 1000);
+    var d = new Date(hostZone ? zoneWall(t) : t + (offsetSeconds || 0) * 1000);
     var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     return d.getUTCDate() + " " + months[d.getUTCMonth()] + " " + d.getUTCFullYear() + ", " + pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes());
   }
@@ -1107,6 +1155,10 @@
     formatBytes: formatBytes,
     splitBytes: splitBytes,
     joinBytes: joinBytes,
+    setTimeZone: setTimeZone,
+    zoned: zoned,
+    toLocalInput: toLocalInput,
+    fromLocalInput: fromLocalInput,
     formatDateTime: formatDateTime,
     logLine: logLine,
     logsToText: logsToText,

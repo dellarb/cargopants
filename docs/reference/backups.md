@@ -9,7 +9,9 @@ Backup policy is host-level (D83): the dashboard **Backups** page holds named
 schedules and the deploy policy (API: `/api/v1/backup-schedules`,
 `/api/v1/backup-deploy`). Deploy backups are on by default for every app, three
 kept; no schedule exists until you add one. Schedules read their cron in the host
-timezone, UTC unless the container sets `TZ` (and has tzdata); the page shows which.
+timezone: the `timezone` host setting (dashboard **Host** page), else the server's `TZ` (needs
+tzdata), else UTC; the page shows which. Changing the setting restarts each schedule from now.
+The dashboard shows all times in the set zone. PocketBase app cron jobs are not affected.
 Local ZIP is the default on both new and upgraded hosts. It writes a
 plain ZIP under `/data/backups` on the existing mount. Change the host-wide
 destination on **Backups → Backup settings**. See

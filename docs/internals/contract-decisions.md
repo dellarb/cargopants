@@ -4193,3 +4193,12 @@ UUID without granting execution. See [production](../reference/production.md#cus
   It follows every D7 rule and limit, counts in the content hash, backups and storage, and is
   never served, linked into a worker or run. A partial upload may replace it (D126). The
   dashboard's folder upload does not send it. Releases stored earlier have none.
+
+### D144 — A host timezone setting (amends D59, D83)
+
+- **Setting.** `timezone` on `PATCH /api/v1/host/settings`: an IANA name, or null (default) for
+  the server's zone (`TZ`, else UTC). The zone database is built into the binary.
+- **Used by.** Backup schedule crons and previews, and every time the dashboard shows or takes.
+  `GET /api/v1/info` reports it to authenticated callers. API timestamps stay UTC.
+- **Change.** Each schedule restarts from now, so moving zones never starts a backup early.
+- **Not used by.** PocketBase app cron jobs, which the app owns and run in UTC.

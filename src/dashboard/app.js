@@ -757,7 +757,7 @@
         var named = (scope.apps || []).map(function (entry) { return entry.app; });
         bits = ["app-set key " + state.caller.key_id + " (" + named.join(", ") + ")"];
       }
-      if (state.caller.expires_at) bits.push("expires " + new Date(state.caller.expires_at).toLocaleString());
+      if (state.caller.expires_at) bits.push("expires " + api.formatDateTime(state.caller.expires_at));
       bits.push("via " + (state.caller.via || transport.mode));
       callerEl.textContent = bits.join(" · ");
     } else {
@@ -869,6 +869,7 @@
   }
 
   function enterAuthenticated(info) {
+    api.setTimeZone(info && info.timezone);
     state.authenticated = true;
     state.caller = transport.caller;
     if (info && info.product) {
@@ -2515,14 +2516,14 @@
     return card;
   }
 
-  /* "Fri 22:10" within the week, "21 Jan, 09:30" beyond it; local time. */
+  /* "Fri 22:10" within the week, "21 Jan, 09:30" beyond it; the host zone, else local. */
   function shortWhen(ms, now) {
     var d = new Date(ms);
     var soon = ms - now < 6 * 86400000;
     try {
-      return d.toLocaleString(undefined, soon
+      return d.toLocaleString(undefined, api.zoned(soon
         ? { weekday: "short", hour: "2-digit", minute: "2-digit" }
-        : { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+        : { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }));
     } catch (e) {
       return d.toISOString().slice(0, 16).replace("T", " ");
     }
@@ -4562,8 +4563,8 @@
         currentEntries = [];
         while (results.firstChild) results.removeChild(results.firstChild);
       }
-      if (sinceInput.value) params.push("since=" + encodeURIComponent(new Date(sinceInput.value).toISOString()));
-      if (untilInput.value) params.push("until=" + encodeURIComponent(new Date(untilInput.value).toISOString()));
+      if (sinceInput.value) params.push("since=" + encodeURIComponent(api.fromLocalInput(sinceInput.value).toISOString()));
+      if (untilInput.value) params.push("until=" + encodeURIComponent(api.fromLocalInput(untilInput.value).toISOString()));
       if (levelSelect.value) params.push("level=" + encodeURIComponent(levelSelect.value));
       if (!cfg.host && sourceSelect.value) params.push("source=" + encodeURIComponent(sourceSelect.value));
       var limit = Math.max(1, Math.min(1000, parseInt(limitInput.value || "200", 10) || 200));
@@ -4741,8 +4742,8 @@
         currentEntries = [];
         while (results.firstChild) results.removeChild(results.firstChild);
       }
-      if (sinceInput.value) params.push("since=" + encodeURIComponent(new Date(sinceInput.value).toISOString()));
-      if (untilInput.value) params.push("until=" + encodeURIComponent(new Date(untilInput.value).toISOString()));
+      if (sinceInput.value) params.push("since=" + encodeURIComponent(api.fromLocalInput(sinceInput.value).toISOString()));
+      if (untilInput.value) params.push("until=" + encodeURIComponent(api.fromLocalInput(untilInput.value).toISOString()));
       if (levelSelect.value) params.push("level=" + encodeURIComponent(levelSelect.value));
       var limit = Math.max(1, Math.min(1000, parseInt(limitInput.value || "200", 10) || 200));
       params.push("limit=" + limit);
@@ -5246,6 +5247,11 @@
     var logAgeInput = textInput({ type: "number", value: String(settings.log_max_age_days) });
     var sleepInput = switchInput(!!settings.scheduled_jobs_may_sleep);
     var customInput = switchInput(!!settings.allow_custom_runtimes);
+    var zones = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
+    ["UTC", settings.timezone].forEach(function (z) { if (z && zones.indexOf(z) < 0) zones.unshift(z); });
+    var zoneInput = el("select", null, el("option", { value: "" }, "Server default"));
+    zones.forEach(function (z) { zoneInput.appendChild(el("option", { value: z }, z)); });
+    zoneInput.value = settings.timezone || "";
     customInput.disabled = !settings.custom_runtimes_available;
     var unknownAppInput = textInput({ value: settings.unknown_app_redirect_url || "", placeholder: "(show 404)" });
     var unknownHostInput = textInput({ value: settings.unknown_host_redirect_url || "", placeholder: "(show 404)" });
@@ -5258,6 +5264,7 @@
       log_max_bytes: toMibString(settings.log_max_bytes),
       log_max_age_days: String(settings.log_max_age_days),
       scheduled_jobs_may_sleep: !!settings.scheduled_jobs_may_sleep,
+      timezone: settings.timezone,
       allow_custom_runtimes: !!settings.allow_custom_runtimes,
       unknown_app_redirect_url: settings.unknown_app_redirect_url,
       unknown_host_redirect_url: settings.unknown_host_redirect_url,
@@ -5271,6 +5278,8 @@
       el("tr", null, el("th", null, "Variable"), el("th", null, "Value"), el("th", null, "Details")));
     settingsTable.appendChild(hostRow("Base domain", baseInput, null,
       "The domain apps are published under; blank uses the management hostname."));
+    settingsTable.appendChild(hostRow("Timezone", zoneInput, null,
+      "Backup schedules run, and times are shown, in this zone."));
     settingsTable.appendChild(hostRow("Max apps running", workersInput, null,
       "The most apps awake at once; blank means no limit.",
       status && status.suggested_max_active_workers ? "This host's memory fits about " + status.suggested_max_active_workers + "." : null));
@@ -5331,6 +5340,7 @@
         log_max_bytes: logBytesInput.value.trim(),
         log_max_age_days: logAgeInput.value.trim(),
         scheduled_jobs_may_sleep: sleepInput.checked,
+        timezone: zoneInput.value || null,
         allow_custom_runtimes: customInput.checked,
         unknown_app_redirect_url: unknownAppInput.value.trim() === "" ? null : unknownAppInput.value.trim(),
         unknown_host_redirect_url: unknownHostInput.value.trim() === "" ? null : unknownHostInput.value.trim(),
@@ -5351,6 +5361,7 @@
         }
       });
       if (formState.scheduled_jobs_may_sleep !== initial.scheduled_jobs_may_sleep) patch.scheduled_jobs_may_sleep = formState.scheduled_jobs_may_sleep;
+      if (formState.timezone !== initial.timezone) patch.timezone = formState.timezone;
       if (formState.allow_custom_runtimes !== initial.allow_custom_runtimes) patch.allow_custom_runtimes = formState.allow_custom_runtimes;
       ["unknown_app_redirect_url", "unknown_host_redirect_url"].forEach(function (key) {
         if (formState[key] !== initial[key]) patch[key] = formState[key];
@@ -5362,6 +5373,7 @@
       setBusy(saveBtn, true, "Saving…");
       try {
         var saved = await transport.request("/api/v1/host/settings", { method: "PATCH", body: patch });
+        api.setTimeZone(saved.timezone);
         toast("success", "Host settings saved. Base domain: " + (saved.base_domain || "(management hostname)") + ".");
         renderHost();
       } catch (err) {
@@ -5794,15 +5806,6 @@
     }
   }
 
-  /* An RFC 3339 timestamp as a `datetime-local` value in the browser's own zone. */
-  function toLocalInput(iso) {
-    var d = new Date(iso);
-    if (isNaN(d.getTime())) return "";
-    var pad = function (n) { return String(n).padStart(2, "0"); };
-    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) +
-      "T" + pad(d.getHours()) + ":" + pad(d.getMinutes());
-  }
-
   function openKeyDialog(appOptions, editing, presetType) {
     closeModal();
     // D67: `editing` is a key from the list; the same wizard then saves its settings in
@@ -5905,7 +5908,7 @@
       if (mgmt.max_apps) maxInput.value = String(mgmt.max_apps);
       if (editing.expires_at) {
         expirySelect.value = "at";
-        expiryInput.value = toLocalInput(editing.expires_at);
+        expiryInput.value = api.toLocalInput(editing.expires_at);
         expiryWrap.hidden = false;
       }
       initialApps.forEach(function (entry) {
@@ -6079,7 +6082,7 @@
           alertSlot.appendChild(alertBox("error", null, "Pick an expiry date/time, or choose “never”."));
           return;
         }
-        expiry = new Date(expiryInput.value).toISOString();
+        expiry = api.fromLocalInput(expiryInput.value).toISOString();
       }
       var name = nameInput.value.trim();
       if (!name) {

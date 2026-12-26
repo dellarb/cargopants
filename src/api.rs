@@ -556,7 +556,7 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         "GET",
         "/api/v1/backup-schedules/preview",
         &[Host],
-        get(crate::backup::preview_schedule),
+        get(crate::backup::preview_schedule).with_state(p.clone()),
     );
     r.add(
         "POST",
@@ -1236,7 +1236,10 @@ async fn info(State(p): State<Arc<Platform>>, Extension(caller): Extension<Calle
         "pocketbase_reference": crate::runtime::reference(crate::runtime::latest()),
         "links": {"openapi": OPENAPI_PATH, "skill": SKILL_PATH},
     });
-    let _ = &p;
+    // D144: the dashboard shows every time in this zone, for whoever is signed in.
+    if !matches!(caller, Caller::Anonymous) {
+        v["timezone"] = json!(p.zone().as_ref().and_then(|z| z.iana_name()));
+    }
     match caller {
         Caller::Anonymous => {}
         Caller::Host {
@@ -1326,6 +1329,7 @@ fn settings_json(s: &db::HostSettings, custom_gate: bool) -> Value {
         "log_max_bytes": s.log_max_bytes,
         "log_max_age_days": s.log_max_age_days,
         "scheduled_jobs_may_sleep": s.scheduled_jobs_may_sleep,
+        "timezone": s.timezone,
         "unknown_app_redirect_url": s.unknown_app_redirect_url,
         "unknown_host_redirect_url": s.unknown_host_redirect_url,
     })
@@ -1358,6 +1362,7 @@ async fn patch_host_settings(
         log_max_age_days: None,
         scheduled_jobs_may_sleep: None,
         allow_custom_runtimes: None,
+        timezone: None,
         unknown_app_redirect_url: None,
         unknown_host_redirect_url: None,
     };
@@ -1513,6 +1518,20 @@ async fn patch_host_settings(
                 patch.allow_custom_runtimes = Some(v.as_bool().ok_or_else(|| {
                     ApiError::bad_request("allow_custom_runtimes must be a boolean")
                 })?);
+            }
+            "timezone" => {
+                patch.timezone = Some(match v {
+                    Value::Null => None,
+                    Value::String(name) => Some(
+                        crate::backup::zone(name)
+                            .and_then(|z| z.iana_name().map(str::to_string))
+                            .ok_or_else(|| {
+                                ApiError::validation("timezone is not a known IANA zone name")
+                                    .details(json!({"field": k}))
+                            })?,
+                    ),
+                    _ => return Err(ApiError::bad_request("timezone must be a string or null")),
+                });
             }
             "unknown_app_redirect_url" | "unknown_host_redirect_url" => {
                 // D88: null unsets (404); otherwise a fixed absolute http(s) URL.

@@ -7,8 +7,10 @@ Releases publish the image for linux/amd64 and linux/arm64 to
 README quick start pulls `latest`; the product is in development until the
 first release is tagged.
 
-## V1 candidate (decisions D1–D143)
+## V1 candidate (decisions D1–D144)
 
+- **Host timezone (D144).** A new host setting picks the zone backup schedules run in and the
+  dashboard shows times in. Unset keeps the server's zone, as before.
 - **A smaller gateway.** The binary is built for size and links one TLS library instead of two, which
   lowers idle memory. Host mail and notifications now use the same TLS library as webhooks. It does
   not support mail servers whose certificate uses a P-521 key.

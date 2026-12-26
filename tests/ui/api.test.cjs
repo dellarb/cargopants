@@ -752,3 +752,19 @@ test("byte limits split into a unit and join back to whole bytes", () => {
   assert.equal(api.joinBytes(" ", "MiB"), "unlimited");
   assert.equal(api.joinBytes("-1", "MiB"), "invalid");
 });
+
+test("a set host timezone shows and reads times in that zone, across daylight saving", () => {
+  api.setTimeZone("Australia/Sydney");
+  try {
+    assert.equal(api.formatHostTime("2026-01-15T00:00:00Z", 0), "15 Jan 2026, 11:00");
+    assert.equal(api.formatHostTime("2026-07-15T00:00:00Z", 0), "15 Jul 2026, 10:00");
+    assert.equal(api.toLocalInput("2026-07-15T00:00:00Z"), "2026-07-15T10:00");
+    assert.equal(api.fromLocalInput("2026-07-15T10:00").toISOString(), "2026-07-15T00:00:00.000Z");
+    assert.equal(api.fromLocalInput("2026-01-15T11:00").toISOString(), "2026-01-15T00:00:00.000Z");
+    assert.ok(isNaN(api.fromLocalInput("").getTime()));
+    assert.match(api.formatDate("2026-01-15T20:00:00Z"), /16/);
+  } finally {
+    api.setTimeZone(null);
+  }
+  assert.equal(api.formatHostTime("2026-01-15T00:00:00Z", 0), "15 Jan 2026, 00:00");
+});

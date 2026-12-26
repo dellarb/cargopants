@@ -2436,3 +2436,69 @@ async fn a_restore_that_cannot_be_rolled_back_keeps_its_data_and_the_other_apps_
     assert_eq!(read_data(&pb_data).0, "original");
     assert!(!app_dir.join(".restore-old").exists());
 }
+
+#[tokio::test]
+async fn the_host_timezone_setting_moves_schedules_without_running_them() {
+    let h = Harness::new().await;
+    let settings = "/api/v1/host/settings";
+    let s = add_schedule(&h, json!({"name": "nightly", "cron": "0 3 * * *"})).await;
+    let cursor = || {
+        h.p.db
+            .with(|c| platform_gateway::db::list_schedules(c))
+            .unwrap()[0]
+            .cursor_at
+            .clone()
+    };
+    h.p.db
+        .with(|c| {
+            c.execute(
+                "UPDATE backup_schedules SET cursor_at = '2020-01-01T00:00:00Z'",
+                [],
+            )
+        })
+        .unwrap();
+    let (status, e) = h
+        .send(
+            "PATCH",
+            settings,
+            settings,
+            BOOTSTRAP,
+            json!({"timezone": "Mars/Olympus"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    let (status, b) = h
+        .send(
+            "PATCH",
+            settings,
+            settings,
+            BOOTSTRAP,
+            json!({"timezone": "asia/tokyo"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(b["timezone"], "Asia/Tokyo");
+    assert!(
+        cursor().as_str() > "2021",
+        "a zone change restarts from now"
+    );
+    let (_, list) = host(&h, "GET", SCHEDULES, json!(null)).await;
+    assert_eq!(list["timezone"], "JST (UTC+09:00)");
+    assert_eq!(list["utc_offset_seconds"], 32400);
+    // 03:00 in Tokyo is 18:00 UTC.
+    let next = list["schedules"][0]["next_run_at"].as_str().unwrap();
+    assert!(next.contains("T18:00:00"), "{next} {s}");
+    let (_, info) = h.get("/api/v1/info", "/api/v1/info", Some(BOOTSTRAP)).await;
+    assert_eq!(info["timezone"], "Asia/Tokyo");
+    let (status, b) = h
+        .send(
+            "PATCH",
+            settings,
+            settings,
+            BOOTSTRAP,
+            json!({"timezone": null}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert!(b["timezone"].is_null());
+}

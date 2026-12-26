@@ -282,7 +282,7 @@ async function main() {
       details.push(await row.locator(".host-details").innerText());
     }
     // Each detail is one sentence, not a paragraph of caveats.
-    assert.equal(await page.locator(".host-settings-table .host-details").count(), 19, "ten host settings and nine application defaults");
+    assert.equal(await page.locator(".host-settings-table .host-details").count(), 20, "eleven host settings and nine application defaults");
     const customSwitch = page.getByRole("switch", { name: "Allow custom runtimes" });
     assert.equal(await customSwitch.isDisabled(), true, "the server gate is off, so the host switch is read-only");
     assert.equal(await customSwitch.isChecked(), false);

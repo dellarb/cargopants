@@ -7782,6 +7782,13 @@
             },
             "description": "D84: every supported, bundled stock PocketBase version, oldest first."
           },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only for authenticated requests (D144): the host setting `timezone`, null when unset."
+          },
           "pocketbase_reference": {
             "description": "Official upstream references for exactly `pocketbase_version`, derived from the same catalogue (D62). Upstream publishes no version-specific docs: `docs` is the general official documentation (`docs_scope: general`), not a mirror, and may describe a newer release than the one bundled; check `release` and `changelog` for what differs.",
             "type": "object",
@@ -7888,6 +7895,7 @@
           "log_max_bytes",
           "log_max_age_days",
           "scheduled_jobs_may_sleep",
+          "timezone",
           "unknown_app_redirect_url",
           "unknown_host_redirect_url",
           "custom_runtimes_available",
@@ -7994,6 +8002,13 @@
             "type": "boolean",
             "description": "Host-wide (D36/D21). False (default): an on-demand app with known scheduled jobs is kept awake so PocketBase can run them, its stored PLATFORM_MODE unchanged and next_wake_at null. True: such an app may sleep between runs and is woken 30 s before a due job (UTC) and kept up through the due minute and while a job runs. Best effort in both states: discovery is from the running worker, unknown discovery is never pinned and late-registered or unevaluable schedules keep the app awake; undetectable schedules belong in per-app always-on. Applies live, without a restart, and never reaches workers."
           },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "D144. The IANA zone (for example `Australia/Sydney`) backup schedule crons are read in and the dashboard shows times in. Null (default): the server's own zone (`TZ`, else UTC). Changing it restarts each schedule from now, so none runs early. PocketBase app cron jobs are not affected. Applies live."
+          },
           "custom_runtimes_available": {
             "type": "boolean",
             "description": "D135: APPS_CUSTOM_RUNTIME is true and apps have their own identities. False makes the host switch read-only."
@@ -8098,6 +8113,14 @@
           },
           "scheduled_jobs_may_sleep": {
             "type": "boolean"
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 64,
+            "description": "An IANA zone name; null returns to the server's zone; an unknown name is `422` (D144)."
           },
           "allow_custom_runtimes": {
             "type": "boolean",

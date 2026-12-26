@@ -523,6 +523,8 @@ pub struct Platform {
     /// D36/D21: the host setting `scheduled_jobs_may_sleep`, mirrored live
     /// by `reload_routes` (initialised from the stored settings at startup).
     pub scheduled_sleep: AtomicBool,
+    /// D144: the host setting `timezone`, mirrored live by `reload_routes`.
+    pub timezone: RwLock<crate::backup::Zone>,
     /// D88: what an unrouted host gets; mirrored live by `reload_routes`.
     pub unknown_hosts: RwLock<Arc<UnknownHosts>>,
     /// D31: retained logs; one writer thread.
@@ -603,6 +605,11 @@ impl Platform {
         map.entry(id.to_string())
             .or_insert_with(|| Arc::new(AppRuntime::new(id, port)))
             .clone()
+    }
+
+    /// D144: the zone host schedules are read in.
+    pub fn zone(&self) -> crate::backup::Zone {
+        self.timezone.read().expect("timezone").clone()
     }
 
     /// D36/D21: may on-demand apps with known scheduled jobs sleep between
@@ -688,6 +695,8 @@ impl Platform {
             .store(host.request_body_max_bytes, Ordering::Release);
         self.scheduled_sleep
             .store(host.scheduled_jobs_may_sleep, Ordering::Release);
+        *self.timezone.write().expect("timezone") =
+            host.timezone.as_deref().and_then(crate::backup::zone);
         *self.unknown_hosts.write().expect("unknown hosts") =
             Arc::new(UnknownHosts::new(&host, &self.cfg.management_host));
         let limits = &self.logs.limits;

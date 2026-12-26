@@ -329,6 +329,7 @@ pub async fn build(
         storage_floor: std::sync::atomic::AtomicU64::new(host.storage_floor_bytes),
         request_body_max: std::sync::atomic::AtomicU64::new(host.request_body_max_bytes),
         scheduled_sleep: AtomicBool::new(host.scheduled_jobs_may_sleep),
+        timezone: RwLock::new(host.timezone.as_deref().and_then(crate::backup::zone)),
         unknown_hosts: RwLock::new(Arc::new(unknown_hosts)),
         logs,
         hostlog,

@@ -1662,6 +1662,8 @@ pub struct HostSettings {
     /// D135: the host switch, on unless an admin turned it off. The server gate
     /// (`APPS_CUSTOM_RUNTIME`) applies on top.
     pub allow_custom_runtimes: bool,
+    /// D144: the IANA zone host schedules are read in (`None`: the server's own).
+    pub timezone: Option<String>,
     /// D88: where an unrouted host under the app base redirects (`None`: 404).
     pub unknown_app_redirect_url: Option<String>,
     /// D88: where any other unrouted host redirects (`None`: 404).
@@ -1724,6 +1726,7 @@ pub fn host_settings(c: &Connection) -> rusqlite::Result<HostSettings> {
             .unwrap_or(crate::logs::DEFAULT_MAX_AGE_DAYS),
         scheduled_jobs_may_sleep: get("scheduled_jobs_may_sleep")?.is_some_and(|v| v == "true"),
         allow_custom_runtimes: host_allows_custom_runtimes(c)?,
+        timezone: get("timezone")?,
         unknown_app_redirect_url: get("unknown_app_redirect_url")?,
         unknown_host_redirect_url: get("unknown_host_redirect_url")?,
     })
@@ -1753,6 +1756,8 @@ pub struct SettingsPatch {
     pub log_max_age_days: Option<u64>,
     pub scheduled_jobs_may_sleep: Option<bool>,
     pub allow_custom_runtimes: Option<bool>,
+    /// D144: `Some(None)` returns to the server's zone; a name is already canonical.
+    pub timezone: Option<Option<String>>,
     /// D88: `Some(None)` unsets (404), `Some(Some(url))` sets (already validated).
     pub unknown_app_redirect_url: Option<Option<String>>,
     pub unknown_host_redirect_url: Option<Option<String>>,
@@ -1842,6 +1847,13 @@ pub fn update_host_settings(
             "allow_custom_runtimes",
             Some(if allow { "true" } else { "false" }),
         )?;
+    }
+    if let Some(zone) = &patch.timezone
+        && *zone != host_settings(&tx)?.timezone
+    {
+        put_setting(&tx, "timezone", zone.as_deref())?;
+        // D144: a cron match the new zone places in the past must not start a backup now.
+        tx.execute("UPDATE backup_schedules SET cursor_at = ?1", [now_string()])?;
     }
     for (name, v) in [
         ("unknown_app_redirect_url", &patch.unknown_app_redirect_url),
@@ -3851,6 +3863,7 @@ mod tests {
             log_max_age_days: None,
             scheduled_jobs_may_sleep: None,
             allow_custom_runtimes: None,
+            timezone: None,
             unknown_app_redirect_url: None,
             unknown_host_redirect_url: None,
         }

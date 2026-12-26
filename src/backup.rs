@@ -38,6 +38,7 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
+use jiff::tz::TimeZone;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -209,6 +210,15 @@ pub struct Origin {
 
 // ------------------------------------------------------------------ host timezone
 
+/// D144: the zone host schedules are read in: the `timezone` host setting, or (`None`) the
+/// server's own, from `TZ` or `/etc/localtime`.
+pub type Zone = Option<TimeZone>;
+
+/// A stored or requested IANA name, from the zone database built into the binary.
+pub fn zone(name: &str) -> Option<TimeZone> {
+    TimeZone::get(name).ok()
+}
+
 fn local_tm(at: time::OffsetDateTime) -> Option<libc::tm> {
     let t: libc::time_t = at.unix_timestamp();
     // SAFETY: `localtime_r` writes only into the zeroed `tm` it is given.
@@ -216,26 +226,35 @@ fn local_tm(at: time::OffsetDateTime) -> Option<libc::tm> {
     (!unsafe { libc::localtime_r(&t, &mut tm) }.is_null()).then_some(tm)
 }
 
-/// The host's UTC offset at `at` (libc: `TZ` or `/etc/localtime`), UTC when it has none.
-fn local_offset(at: time::OffsetDateTime) -> time::UtcOffset {
-    local_tm(at)
-        .and_then(|tm| time::UtcOffset::from_whole_seconds(tm.tm_gmtoff as i32).ok())
+/// The host zone's UTC offset at `at`, UTC when it has none.
+fn local_offset(tz: &Zone, at: time::OffsetDateTime) -> time::UtcOffset {
+    let seconds = match tz {
+        Some(tz) => jiff::Timestamp::from_second(at.unix_timestamp())
+            .ok()
+            .map(|t| tz.to_offset(t).seconds()),
+        None => local_tm(at).map(|tm| tm.tm_gmtoff as i32),
+    };
+    seconds
+        .and_then(|s| time::UtcOffset::from_whole_seconds(s).ok())
         .unwrap_or(time::UtcOffset::UTC)
 }
 
 /// How the timezone cron expressions are read in is shown: `UTC` or `CEST (UTC+02:00)`.
-fn tz_label() -> String {
+fn tz_label(tz: &Zone) -> String {
     let now = time::OffsetDateTime::now_utc();
-    let off = local_offset(now).whole_seconds();
-    // SAFETY: `tm_zone` points at libc's static zone abbreviation.
-    let abbr = local_tm(now)
-        .filter(|tm| !tm.tm_zone.is_null())
-        .map(|tm| {
+    let off = local_offset(tz, now).whole_seconds();
+    let abbr = match tz {
+        Some(tz) => jiff::Timestamp::from_second(now.unix_timestamp())
+            .ok()
+            .map(|t| tz.to_offset_info(t).abbreviation().to_string()),
+        // SAFETY: `tm_zone` points at libc's static zone abbreviation.
+        None => local_tm(now).filter(|tm| !tm.tm_zone.is_null()).map(|tm| {
             unsafe { std::ffi::CStr::from_ptr(tm.tm_zone) }
                 .to_string_lossy()
                 .into_owned()
-        })
-        .unwrap_or_default();
+        }),
+    }
+    .unwrap_or_default();
     if off == 0 && (abbr.is_empty() || abbr == "UTC" || abbr == "GMT") {
         return "UTC".into();
     }
@@ -248,15 +267,15 @@ fn tz_label() -> String {
 
 /// `timezone` (a label) and `utc_offset_seconds` (now) for responses that show schedule times,
 /// so the dashboard can show every time on the clock the cron expressions are read in.
-fn tz_fields() -> (String, i32) {
+fn tz_fields(tz: &Zone) -> (String, i32) {
     (
-        tz_label(),
-        local_offset(time::OffsetDateTime::now_utc()).whole_seconds(),
+        tz_label(tz),
+        local_offset(tz, time::OffsetDateTime::now_utc()).whole_seconds(),
     )
 }
 
-/// The first cron match strictly after `after`, read on the host's wall clock.
-fn next_run(cron: &str, after: time::OffsetDateTime) -> Option<time::OffsetDateTime> {
+/// The first cron match strictly after `after`, read on the host zone's wall clock.
+fn next_run(tz: &Zone, cron: &str, after: time::OffsetDateTime) -> Option<time::OffsetDateTime> {
     let schedule = crate::cron::Schedule::parse(cron)?;
     let from = (after + time::Duration::minutes(1))
         .replace_second(0)
@@ -265,9 +284,9 @@ fn next_run(cron: &str, after: time::OffsetDateTime) -> Option<time::OffsetDateT
         .ok()?
         .to_offset(time::UtcOffset::UTC);
     let wall = |off: time::UtcOffset| time::Duration::seconds(i64::from(off.whole_seconds()));
-    let next_wall = schedule.next_due(from + wall(local_offset(from)))?;
-    let guess = next_wall - wall(local_offset(from));
-    Some(next_wall - wall(local_offset(guess)))
+    let next_wall = schedule.next_due(from + wall(local_offset(tz, from)))?;
+    let guess = next_wall - wall(local_offset(tz, from));
+    Some(next_wall - wall(local_offset(tz, guess)))
 }
 
 /// Backup bookkeeping shared by every app: nothing global is locked (each app's own
@@ -319,9 +338,9 @@ impl Backups {
 
 /// Due when the first cron match after the schedule's cursor has arrived. A run missed while
 /// the gateway was down therefore runs once at the next tick, never as a backlog.
-fn schedule_due(s: &db::BackupSchedule, now: time::OffsetDateTime) -> bool {
+fn schedule_due(tz: &Zone, s: &db::BackupSchedule, now: time::OffsetDateTime) -> bool {
     db::parse_time(&s.cursor_at)
-        .and_then(|cursor| next_run(&s.cron, cursor))
+        .and_then(|cursor| next_run(tz, &s.cron, cursor))
         .is_some_and(|next| next <= now)
 }
 
@@ -397,10 +416,10 @@ fn schedule_not_found() -> ApiError {
 
 /// The schedule as the API shows it. An app's own view drops the selection, which would
 /// otherwise name other apps.
-fn schedule_json(s: &db::BackupSchedule, with_selection: bool) -> Value {
+fn schedule_json(tz: &Zone, s: &db::BackupSchedule, with_selection: bool) -> Value {
     let next = s
         .enabled
-        .then(|| next_run(&s.cron, db::parse_time(&s.cursor_at)?))
+        .then(|| next_run(tz, &s.cron, db::parse_time(&s.cursor_at)?))
         .flatten()
         .map(db::fmt);
     let mut v = json!({
@@ -509,7 +528,7 @@ pub async fn history(
             ))
         })
         .await?;
-    let (timezone, utc_offset_seconds) = tz_fields();
+    let (timezone, utc_offset_seconds) = tz_fields(&p.zone());
     Ok(Json(json!({
         "timezone": timezone,
         "utc_offset_seconds": utc_offset_seconds,
@@ -522,11 +541,12 @@ pub async fn history(
 /// `GET /backup-schedules`: every schedule, with its next run in the host's timezone.
 pub async fn list_schedules(State(p): State<Arc<Platform>>) -> Result<Response, ApiError> {
     let schedules = p.db.run(|c| db::list_schedules(c)).await?;
-    let (timezone, utc_offset_seconds) = tz_fields();
+    let zone = p.zone();
+    let (timezone, utc_offset_seconds) = tz_fields(&zone);
     Ok(Json(json!({
         "timezone": timezone,
         "utc_offset_seconds": utc_offset_seconds,
-        "schedules": schedules.iter().map(|s| schedule_json(s, true)).collect::<Vec<_>>(),
+        "schedules": schedules.iter().map(|s| schedule_json(&zone, s, true)).collect::<Vec<_>>(),
     }))
     .into_response())
 }
@@ -568,6 +588,7 @@ pub struct PreviewQuery {
 /// `GET /backup-schedules/preview?cron=`: the next three runs of an expression in the host
 /// timezone, so the calendar editor never carries a scheduling engine of its own.
 pub async fn preview_schedule(
+    State(p): State<Arc<Platform>>,
     axum::extract::Query(q): axum::extract::Query<PreviewQuery>,
 ) -> Result<Response, ApiError> {
     let cron = q.cron.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -576,14 +597,17 @@ pub async fn preview_schedule(
             ApiError::validation("not a valid cron expression").details(json!({"field": "cron"}))
         );
     }
+    let tz = p.zone();
     let mut at = time::OffsetDateTime::now_utc();
     let mut next_runs = Vec::new();
     while next_runs.len() < 3 {
-        let Some(t) = next_run(&cron, at) else { break };
+        let Some(t) = next_run(&tz, &cron, at) else {
+            break;
+        };
         next_runs.push(db::fmt(t));
         at = t;
     }
-    let (timezone, utc_offset_seconds) = tz_fields();
+    let (timezone, utc_offset_seconds) = tz_fields(&tz);
     Ok(Json(json!({"timezone": timezone, "utc_offset_seconds": utc_offset_seconds, "next_runs": next_runs})).into_response())
 }
 
@@ -617,7 +641,11 @@ pub async fn create_schedule(
     apply_schedule(&mut s, body)?;
     let stored = s.clone();
     p.db.run(move |c| db::put_schedule(c, &stored)).await?;
-    Ok((StatusCode::CREATED, Json(schedule_json(&s, true))).into_response())
+    Ok((
+        StatusCode::CREATED,
+        Json(schedule_json(&p.zone(), &s, true)),
+    )
+        .into_response())
 }
 
 /// `PATCH /backup-schedules/{schedule}`: changing the cron or enabling restarts the clock
@@ -639,7 +667,7 @@ pub async fn patch_schedule(
     }
     let stored = s.clone();
     p.db.run(move |c| db::put_schedule(c, &stored)).await?;
-    Ok(Json(schedule_json(&s, true)).into_response())
+    Ok(Json(schedule_json(&p.zone(), &s, true)).into_response())
 }
 
 /// `DELETE /backup-schedules/{schedule}`: the backups it made stay.
@@ -660,11 +688,12 @@ pub async fn run_schedule_now(
     AppPath(id): AppPath<String>,
 ) -> Result<Response, ApiError> {
     // A dropped connection must not abandon the run half way.
+    let zone = p.zone();
     let s = tokio::spawn(async move { p.run_schedule(&id, None).await })
         .await
         .map_err(|e| ApiError::internal("backup run", e))??
         .ok_or_else(schedule_not_found)?;
-    Ok(Json(schedule_json(&s, true)).into_response())
+    Ok(Json(schedule_json(&zone, &s, true)).into_response())
 }
 
 /// `GET /backup-deploy`: the deploy policy.
@@ -1475,7 +1504,7 @@ impl Platform {
                 ))
             })
             .await?;
-        let (timezone, utc_offset_seconds) = tz_fields();
+        let (timezone, utc_offset_seconds) = tz_fields(&self.zone());
         Ok(json!({
             "app_id": app.id,
             "timezone": timezone,
@@ -1485,7 +1514,7 @@ impl Platform {
                 "schedules": schedules
                     .iter()
                     .filter(|s| s.selector.selects(&app.id))
-                    .map(|s| schedule_json(s, false))
+                    .map(|s| schedule_json(&self.zone(), s, false))
                     .collect::<Vec<_>>(),
                 "deploy": {
                     "enabled": deploy.enabled && deploy.selector.selects(&app.id),
@@ -2153,7 +2182,7 @@ impl Platform {
         };
         for s in schedules
             .iter()
-            .filter(|s| s.enabled && schedule_due(s, now))
+            .filter(|s| s.enabled && schedule_due(&self.zone(), s, now))
         {
             if let Err(e) = self.run_schedule(&s.id, Some(now)).await {
                 eprintln!("backup scheduler: {}: {}", s.id, e.message);
@@ -2184,7 +2213,7 @@ impl Platform {
         let Some(s) = self.db.run(move |c| db::get_schedule(c, &idc)).await? else {
             return Ok(None);
         };
-        if due.is_some_and(|now| !s.enabled || !schedule_due(&s, now)) {
+        if due.is_some_and(|now| !s.enabled || !schedule_due(&self.zone(), &s, now)) {
             return Ok(Some(s));
         }
         let started = due.map_or_else(db::now_string, db::fmt);
@@ -3834,17 +3863,18 @@ mod tests {
     fn a_schedule_is_due_at_the_first_match_after_its_cursor() {
         let at = |s| db::parse_time(s).unwrap();
         let daily = schedule("0 3 * * *", "2026-01-02T02:00:00Z");
-        assert!(!schedule_due(&daily, at("2026-01-02T02:59:59Z")));
-        assert!(schedule_due(&daily, at("2026-01-02T03:00:20Z")));
+        assert!(!schedule_due(&None, &daily, at("2026-01-02T02:59:59Z")));
+        assert!(schedule_due(&None, &daily, at("2026-01-02T03:00:20Z")));
         // A run missed while the gateway was down still runs once; one already taken does not.
-        assert!(schedule_due(&daily, at("2026-01-05T00:00:00Z")));
+        assert!(schedule_due(&None, &daily, at("2026-01-05T00:00:00Z")));
         let done = schedule("0 3 * * *", "2026-01-02T03:00:10Z");
-        assert!(!schedule_due(&done, at("2026-01-02T03:30:00Z")));
+        assert!(!schedule_due(&None, &done, at("2026-01-02T03:30:00Z")));
         assert_eq!(
-            next_run("*/15 * * * *", at("2026-01-02T03:04:05Z")),
+            next_run(&None, "*/15 * * * *", at("2026-01-02T03:04:05Z")),
             Some(at("2026-01-02T03:15:00Z"))
         );
         assert!(!schedule_due(
+            &None,
             &schedule("not cron", "2026-01-01T00:00:00Z"),
             at("2026-02-01T00:00:00Z")
         ));
