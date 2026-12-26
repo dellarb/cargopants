@@ -2618,6 +2618,8 @@ migrations are never undone.
   memory limit and the machine's memory, less 512 MiB for the gateway, divided by 256 MiB, between
   1 and 256. The dashboard shows it beside **Max apps running**.
 - It is advice. There is still no cap unless the operator sets one.
+- `memory_total_bytes` reports that same memory figure; the dashboard uses it as the top of the
+  memory limit slider.
 
 ### D16 — Deletion
 

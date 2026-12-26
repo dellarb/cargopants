@@ -742,3 +742,13 @@ test("dropped files pick the upload mode and open directories recursively", asyn
   assert.equal((await api.droppedFiles(loose))[0].name, "a.js");
   assert.equal((await api.droppedFiles(dt))[0].size, 7);
 });
+
+test("byte limits split into a unit and join back to whole bytes", () => {
+  assert.deepEqual(api.splitBytes("1610612736"), { amount: "1.5", unit: "GiB" });
+  assert.deepEqual(api.splitBytes("1099511627776"), { amount: "1", unit: "TiB" });
+  assert.deepEqual(api.splitBytes("100000000"), { amount: "95.37", unit: "MiB" });
+  assert.deepEqual(api.splitBytes("unlimited"), { amount: "", unit: "GiB" });
+  assert.equal(api.joinBytes("1.5", "GiB"), "1610612736");
+  assert.equal(api.joinBytes(" ", "MiB"), "unlimited");
+  assert.equal(api.joinBytes("-1", "MiB"), "invalid");
+});

@@ -473,6 +473,30 @@
     return (v >= 100 ? Math.round(v) : Math.round(v * 10) / 10) + " " + unit;
   }
 
+  var SIZE_UNITS = { MiB: 1048576, GiB: 1073741824, TiB: 1099511627776 };
+
+  /* A stored limit (bytes, "unlimited" or "") as a number and unit for editing:
+   * the largest unit that needs at most two decimals, else MiB rounded. */
+  function splitBytes(stored) {
+    var n = Number(stored);
+    if (!stored || !isFinite(n)) return { amount: "", unit: "GiB" };
+    var units = ["TiB", "GiB", "MiB"];
+    for (var i = 0; i < units.length; i++) {
+      var v = n / SIZE_UNITS[units[i]];
+      if (v >= 1 && v * 100 === Math.floor(v * 100)) return { amount: String(v), unit: units[i] };
+    }
+    return { amount: String(Math.round((n / SIZE_UNITS.MiB) * 100) / 100), unit: "MiB" };
+  }
+
+  /* The reverse: whole bytes, "unlimited" for blank, "invalid" otherwise. */
+  function joinBytes(amount, unit) {
+    var text = String(amount).trim();
+    if (text === "") return "unlimited";
+    var n = Number(text);
+    if (!isFinite(n) || n <= 0) return "invalid";
+    return String(Math.round(n * SIZE_UNITS[unit]));
+  }
+
   function formatDateTime(iso) {
     if (!iso) return "—";
     var d = new Date(iso);
@@ -1081,6 +1105,8 @@
     droppedFiles: droppedFiles,
     droppedUploadMode: droppedUploadMode,
     formatBytes: formatBytes,
+    splitBytes: splitBytes,
+    joinBytes: joinBytes,
     formatDateTime: formatDateTime,
     logLine: logLine,
     logsToText: logsToText,

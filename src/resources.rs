@@ -252,6 +252,7 @@ impl Platform {
             // D54: null when no cap is configured (counter sentinel 0).
             "max_active_workers": (max_workers != 0).then_some(max_workers),
             "suggested_max_active_workers": memory_total().map(suggested_workers),
+            "memory_total_bytes": memory_total(),
             "apps": apps,
             "limits": limits_json(max_workers != 0),
             "capabilities": capabilities_json(self.net.resolvers.len(), self.scheduled_jobs_may_sleep(), &self.isolation),

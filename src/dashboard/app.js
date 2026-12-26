@@ -498,6 +498,75 @@
     return input;
   }
 
+  /* A byte limit as a number box and a unit picker; blank is unlimited. `value`
+   * is the stored string until the user touches the control. */
+  function sizeInput(stored, name) {
+    var parts = api.splitBytes(stored);
+    var amount = textInput({ type: "number", value: parts.amount, placeholder: "Unlimited" });
+    amount.min = "0";
+    amount.step = "any";
+    var unit = el("select", { "aria-label": name + " unit" }, ["MiB", "GiB", "TiB"].map(function (u) { return el("option", { value: u }, u); }));
+    unit.value = parts.unit;
+    var wrap = el("div", { class: "size-input" }, amount, unit);
+    var touched = false;
+    wrap.addEventListener("input", function () { touched = true; });
+    wrap.addEventListener("change", function () { touched = true; });
+    Object.defineProperty(wrap, "value", {
+      get: function () {
+        if (!touched) return stored;
+        return amount.validity.badInput ? "invalid" : api.joinBytes(amount.value, unit.value);
+      },
+    });
+    wrap.labelTarget = amount;
+    return wrap;
+  }
+
+  /* The memory limit as a slider in 64 MiB steps up to the host's memory, with
+   * Unlimited at the far right. The fill is drawn with SVG attributes because the
+   * CSP refuses inline styles. Without a known total it is a sizeInput. */
+  function memoryInput(stored, total, name) {
+    var step = 64 * 1048576;
+    var steps = Math.floor(Math.min(total || 0, 1099511627776) / step);
+    if (steps < 2) return sizeInput(stored, name);
+    var bytes = Number(stored) || 0;
+    var range = el("input", { type: "range", min: "1", max: String(steps + 1), step: "1" });
+    range.value = String(bytes ? Math.max(1, Math.min(steps, Math.round(bytes / step))) : steps + 1);
+    var ns = "http://www.w3.org/2000/svg";
+    var svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("aria-hidden", "true");
+    var bars = ["limit-rail", "limit-fill"].map(function (cls) {
+      var rect = document.createElementNS(ns, "rect");
+      rect.setAttribute("class", cls);
+      rect.setAttribute("width", "100%");
+      rect.setAttribute("height", "100%");
+      rect.setAttribute("rx", "4");
+      svg.appendChild(rect);
+      return rect;
+    });
+    var readout = el("output", { class: "limit-readout" });
+    var touched = false;
+    function current() {
+      var pos = Number(range.value);
+      return pos > steps ? "unlimited" : String(pos * step);
+    }
+    function paint() {
+      var shown = touched ? current() : String(bytes || "unlimited");
+      var text = shown === "unlimited" ? "Unlimited" : api.formatBytes(Number(shown));
+      readout.textContent = text;
+      range.setAttribute("aria-valuetext", text);
+      bars[1].setAttribute("width", ((Number(range.value) - 1) / steps) * 100 + "%");
+    }
+    range.addEventListener("input", function () { touched = true; paint(); });
+    paint();
+    var wrap = el("div", { class: "limit-slider" },
+      readout,
+      el("div", { class: "limit-track" }, svg, range),
+      el("div", { class: "limit-ends" }, el("span", null, "64 MiB"), el("span", null, "Host has " + api.formatBytes(total))));
+    Object.defineProperty(wrap, "value", { get: function () { return touched ? current() : stored; } });
+    wrap.labelTarget = range;
+    return wrap;
+  }
+
   // One row of a settings table: name | value | details. Each control carries the
   // row's name as its aria-label, since the name cell is not a <label>. The host
   // settings page and an app's platform settings share this so they cannot drift.
@@ -2249,10 +2318,12 @@
     slot.appendChild(wrap);
     var data;
     var hostSettings;
+    var hostStatus;
     try {
-      [data, hostSettings] = await Promise.all([
+      [data, hostSettings, hostStatus] = await Promise.all([
         transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/variables"),
         transport.request("/api/v1/host/settings").catch(function () { return {}; }),
+        transport.request("/api/v1/host/status").catch(function () { return null; }),
       ]);
     } catch (err) {
       wrap.replaceChildren(errorAlert(err));
@@ -2262,7 +2333,7 @@
     wrap.appendChild(buildHostnamesCard(app, function () { renderApp(app.id, "settings"); }));
     var settingsCard = el("div", { class: "card" });
     wrap.appendChild(settingsCard);
-    renderPlatformSettings(app, settingsCard, data, alertSlot, hostSettings || {});
+    renderPlatformSettings(app, settingsCard, data, alertSlot, hostSettings || {}, hostStatus && hostStatus.memory_total_bytes);
     wrap.appendChild(buildManagedAccessCard(app, alertSlot));
     renderAppMailCard(app, wrap, alertSlot);
   }
@@ -3956,8 +4027,8 @@
     PLATFORM_EGRESS: { label: "Outbound network", kind: "switch", hint: "Lets the app reach public internet addresses.", more: "On allows TCP to public addresses and DNS via the container resolvers only. Private/LAN/metadata addresses stay refused unless LAN egress is on too.", reset: "off" },
     PLATFORM_LAN_EGRESS: { label: "Allow LAN egress", kind: "switch", dependsOn: "PLATFORM_EGRESS", warn: "Increases this application's trust level.", hint: "Allows this application to connect to private network services. Enable only for trusted applications.", more: "Adds RFC 1918 and IPv6 unique-local destinations to the outbound network permission of this app; loopback, link-local, cloud metadata and the platform's own endpoints stay refused. Only effective while Outbound network is on. Enabling LAN access increases this application's trust level: its code can then reach hosts, services and sibling containers on your private network. Changing it restarts a running app once, dropping its open connections.", reset: "off" },
     PLATFORM_ADMIN_UI: { label: "Native admin (/_/)", kind: "admin", hint: "Whether PocketBase's own admin answers on the app's address.", more: "Off (default), on, or a comma-separated IP/CIDR allow-list. Behind a TLS proxy without trusted proxies configured, an allow-list sees the proxy's address and cannot tell clients apart. The host can always open it from this dashboard.", reset: "off" },
-    PLATFORM_STORAGE_ALLOWANCE: { label: "Storage allowance", kind: "limit", hint: "The most disk the app may use, in bytes.", more: "Bytes (minimum 1 MiB) or unlimited. Hard for uploads; the app's own writes are measured reactively.", reset: "unlimited" },
-    PLATFORM_MEMORY_LIMIT: { label: "Memory limit", kind: "limit", hint: "The most memory the app may use, in bytes.", more: "Bytes (64 MiB–1 TiB) or unlimited. Reactive termination on sampled RSS plus a kernel backstop — not a hard quota.", reset: "unlimited" },
+    PLATFORM_STORAGE_ALLOWANCE: { label: "Storage allowance", kind: "size", hint: "The most disk the app may use; blank means no limit.", more: "Minimum 1 MiB. Hard for uploads; the app's own writes are measured reactively.", reset: "unlimited" },
+    PLATFORM_MEMORY_LIMIT: { label: "Memory limit", kind: "memory", hint: "The most memory the app may use.", more: "64 MiB–1 TiB, or unlimited. Reactive termination on sampled RSS plus a kernel backstop — not a hard quota.", reset: "unlimited" },
     PLATFORM_NOTIFY: { label: "Notifications", kind: "switch", hint: "Sends an alert when something goes wrong with this app.", more: "On (default) sends this app's alerts to the channels on the Host page. Off silences this app only. No restart.", reset: "on" },
   };
 
@@ -4177,7 +4248,7 @@
   /* Platform settings (host only; the dashboard is host-only): the reserved
    * PLATFORM_* fields in one table, one atomic patch. `data` is the app's
    * variables response, which carries both the ordinary and the reserved rows. */
-  function renderPlatformSettings(app, card, data, alertSlot, hostSettings) {
+  function renderPlatformSettings(app, card, data, alertSlot, hostSettings, memoryTotal) {
     var all = (data && data.variables) || [];
     var reserved = all.filter(function (v) { return v.reserved && !v.read_only; });
     /* D72's read-only public URL is still listed by the API but not shown here: it is
@@ -4205,11 +4276,10 @@
       else if (spec.kind === "switch") control = switchInput((current || spec.reset) === "on", true);
       else if (spec.kind === "admin") control = adminUiInput(current || spec.reset);
       else if (spec.kind === "number") control = textInput({ type: "number", value: current || spec.reset });
-      else control = textInput({ value: current, placeholder: spec.kind === "limit" ? "unlimited" : "" });
+      else if (spec.kind === "size") control = sizeInput(current, spec.label);
+      else if (spec.kind === "memory") control = memoryInput(current, memoryTotal, spec.label);
+      else control = textInput({ value: current });
       var unit = spec.unit || null;
-      if (spec.kind === "limit" && current && /^\d+$/.test(current)) {
-        unit = current + " bytes (" + api.formatBytes(Number(current)) + ")";
-      }
       var hint = spec.hint;
       if (spec.warn) hint += " " + spec.warn;
       var rowBlock = settingRow(spec.label, control, unit, hint);
@@ -4260,16 +4330,16 @@
             return;
           }
           value = raw;
-        } else if (ed.spec.kind === "limit") {
-          if (raw === "" || raw.toLowerCase() === "unlimited") value = null;
+        } else if (ed.spec.kind === "size" || ed.spec.kind === "memory") {
+          if (raw === "" || raw === "unlimited") value = null;
           else if (/^\d+$/.test(raw)) value = raw;
-          else { invalid = ed.spec.label + " must be whole bytes or “unlimited”."; return; }
+          else { invalid = ed.spec.label + " must be a positive number."; return; }
         } else {
           value = raw;
         }
         var initialComparable = value === null ? "" : String(value);
         var initialRaw = ed.variable.value === null || ed.variable.value === undefined ? "" : String(ed.variable.value);
-        var changed = value === null ? initialRaw !== "" : String(value) !== initialRaw;
+        var changed = value === null ? initialRaw !== "" && initialRaw !== "unlimited" : String(value) !== initialRaw;
         // A select showing the documented default while the stored row has no explicit value is unchanged.
         if (value !== null && initialRaw === "" && String(value) === ed.initial) changed = false;
         if (changed) patch[name] = value === null ? null : { value: String(value), secret: false };
@@ -5118,8 +5188,8 @@
       admin_ui: switchInput(appDefaults.admin_ui),
       idle_timeout: textInput({type:"number",value:String(appDefaults.idle_timeout)}),
       exec_timeout: textInput({type:"number",value:String(appDefaults.exec_timeout)}),
-      storage_allowance: textInput({value:appDefaults.storage_allowance,placeholder:"unlimited"}),
-      memory_limit: textInput({value:appDefaults.memory_limit,placeholder:"unlimited"}),
+      storage_allowance: sizeInput(appDefaults.storage_allowance, "Storage allowance"),
+      memory_limit: memoryInput(appDefaults.memory_limit, status && status.memory_total_bytes, "Memory limit"),
     };
     var baseInput = textInput({ value: settings.base_domain || "", placeholder: "(management hostname)" });
     var workersInput = textInput({ type: "number", placeholder: "Unlimited", value: settings.max_active_workers == null ? "" : String(settings.max_active_workers) });
@@ -5185,8 +5255,8 @@
       admin_ui: ["PocketBase admin on the app's address", "On allows access to /_/ on the app's URL; off allows access via this interface in the app page."],
       idle_timeout: ["Idle timeout", "An on-demand app sleeps after this long without requests."],
       exec_timeout: ["Execution timeout", "The longest an app may take to start answering, or pause while sending."],
-      storage_allowance: ["Storage allowance", "The most disk an app may use, in bytes."],
-      memory_limit: ["Memory limit", "The most memory an app may use, in bytes."],
+      storage_allowance: ["Storage allowance", "The most disk an app may use; blank means no limit."],
+      memory_limit: ["Memory limit", "The most memory an app may use."],
     };
     Object.keys(defaults).forEach(function (key) {
       defaultsTable.appendChild(hostRow(defaultRows[key][0], defaults[key], key.indexOf("timeout") >= 0 ? "seconds" : null, defaultRows[key][1]));

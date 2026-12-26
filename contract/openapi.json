@@ -8131,6 +8131,7 @@
           "active_workers",
           "max_active_workers",
           "suggested_max_active_workers",
+          "memory_total_bytes",
           "apps",
           "limits",
           "capabilities"
@@ -8166,6 +8167,13 @@
             "minimum": 1,
             "maximum": 256,
             "description": "A cap that fits the container's memory at 512 MiB for the gateway and 256 MiB per app awake (D124). Advice only; null when the memory cannot be read."
+          },
+          "memory_total_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The memory the platform may use: the container's limit, or the machine's when smaller or unlimited (D124). Null when it cannot be read."
           },
           "apps": {
             "type": "integer"
