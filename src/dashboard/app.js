@@ -6002,46 +6002,49 @@
     });
 
     function showTokenOnce(currentToken, keyScope) {
-      var box = el("div", { class: "token-box" });
-      box.appendChild(el("strong", null, "New key token — shown once"));
-      box.appendChild(el("p", { class: "small" }, "Save this key now. You can’t retrieve it later."));
-      var tokenInput = textInput({ value: currentToken });
-      tokenInput.readOnly = true;
-      tokenInput.setAttribute("aria-label", "New key token (shown once)");
-      var copyStatus = el("div", { class: "small", role: "status" });
-      var copyBtn = el("button", { type: "button", class: "button small primary" }, "Copy key");
-      copyBtn.addEventListener("click", async function () {
-        copyStatus.textContent = await copyToClipboard(currentToken, tokenInput)
-          ? "Key copied."
-          : "Copy failed. Copy the selected key manually.";
-      });
+      var status = el("span", { class: "small muted", role: "status" });
+      // One copy control: a failed copy leaves the source selected to copy by hand.
+      function copyButton(name, source, textOf, done, primary) {
+        var button = el("button", { type: "button", class: "button small" + (primary ? " primary" : ""), "aria-label": name }, "Copy");
+        button.addEventListener("click", async function () {
+          status.textContent = await copyToClipboard(textOf(), source)
+            ? done
+            : "Copy failed. Copy the selected text manually.";
+        });
+        return button;
+      }
+      function copyLine(label, value, name, done, primary) {
+        var input = textInput({ value: value });
+        input.readOnly = true;
+        input.className = "mono";
+        input.setAttribute("aria-label", label);
+        return el("div", { class: "copy-line" }, el("span", { class: "copy-label" }, label), input,
+          copyButton(name, input, function () { return input.value; }, done, primary));
+      }
+      var urlLine = copyLine("API URL", window.location.origin, "Copy URL", "API URL copied.");
+      var keyLine = copyLine("API key", currentToken, "Copy key", "Key copied.", true);
+      var tokenInput = keyLine.querySelector("input");
+      var content = [
+        el("h2", null, "Your new key"),
+        el("p", { class: "small" }, "Save this key now. It’s shown once."),
+        el("div", { class: "key-pane" }, urlLine, keyLine),
+      ];
+      // The agent prompt carries the URL and scope, never the token. An edit has
+      // no token and nothing to hand over.
+      if (!editing && isAppKey) {
+        var pre = el("pre", { class: "agent-instructions" }, api.agentInstructions(window.location.origin, keyScope));
+        content.push(el("div", { class: "copy-head" },
+          el("span", { class: "copy-label" }, "Agent prompt (no key included)"),
+          copyButton("Copy agent prompt", pre, function () { return pre.textContent; }, "Prompt copied without the key.")), pre);
+      }
       var dismissBtn = el("button", { type: "button", class: "button small" }, "Dismiss — I saved it");
       dismissBtn.addEventListener("click", function () {
         currentToken = null;
         tokenInput.value = "";
         dialog.close();
       });
-      box.appendChild(tokenInput);
-      box.appendChild(el("div", { class: "row" }, copyBtn, dismissBtn, copyStatus));
-      // First-run instructions for an agent: the management URL and the scope this key
-      // was just given, never the token. Shown after Create (an edit has no token and
-      // nothing to hand over), with the text visible so it is easy to read or copy.
-      if (!editing && isAppKey) {
-        var note = el("p", { class: "small" }, "Agent instructions include the management URL and scope, but no key.");
-        var pre = el("pre", { class: "agent-instructions" });
-        pre.textContent = api.agentInstructions(window.location.origin, keyScope);
-        var copyAgentBtn = el("button", { type: "button", class: "button small" }, "Copy agent instructions");
-        copyAgentBtn.addEventListener("click", async function () {
-          // A failed copy leaves the text selected so it can be copied by hand.
-          copyStatus.textContent = await copyToClipboard(pre.textContent, pre)
-            ? "Instructions copied without the key."
-            : "Copy failed. Copy the selected instructions manually.";
-        });
-        box.appendChild(el("div", { class: "agent-instructions-box" }, note,
-          // A plain row: the generic .details-box is the JSON viewer's box.
-          el("div", { class: "row agent-copy-row" }, pre, copyAgentBtn)));
-      }
-      dialog.replaceChildren(box);
+      content.push(el("div", { class: "modal-actions" }, status, dismissBtn));
+      dialog.replaceChildren.apply(dialog, content);
       tokenInput.focus();
       tokenInput.select();
     }

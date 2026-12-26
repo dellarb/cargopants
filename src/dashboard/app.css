@@ -1056,21 +1056,23 @@ dialog.modal::backdrop { background: rgba(8, 11, 16, 0.5); }
 .token-box strong { color: var(--warn); }
 .token-box p { margin: 0; }
 .token-box input { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8125rem; }
-/* Copy agent instructions: a one-line note, then the text beside its Copy button in a
-   fixed-height scrollable block, so the token box keeps its height whatever the length. */
-.token-box .agent-instructions-box { display: block; }
-/* The agent text and its Copy button in one row: the text wraps and scrolls in place. */
-.agent-copy-row { display: flex; gap: 0.5rem; flex-wrap: nowrap; align-items: flex-start; }
-.agent-copy-row pre.agent-instructions {
-  /* A <pre> is sized by its content (its longest line); inside the row it takes the
-     slack and wraps its text, scrolling in place beside the Copy button. */
-  flex: 1 1 0; min-width: 0; margin: 0; max-width: none; max-height: 12rem; overflow: auto;
-  white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
-  font-size: 0.75rem; line-height: 1.35;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  background: var(--sunken); padding: 0.6rem 0.75rem; border-radius: 6px;
+/* The new-key view: URL and key, one labelled line each, then the agent prompt. */
+.key-pane {
+  display: grid; gap: 0.75rem; padding: 0.875rem; margin: 0 0 1.25rem;
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
 }
-.agent-copy-row .button { flex: none; }
+.copy-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.25rem 0.5rem; align-items: center; }
+.copy-line .copy-label { grid-column: 1 / -1; }
+.copy-line input { width: 100%; font-size: 0.8125rem; }
+.copy-label { font-size: 0.8125rem; font-weight: 600; }
+.copy-head { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; margin-bottom: 0.4rem; }
+pre.agent-instructions {
+  margin: 0; max-height: 12rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+  font-size: 0.75rem; line-height: 1.5;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: var(--sunken); padding: 0.6rem 0.75rem; border-radius: var(--radius-sm);
+}
+.modal-actions [role="status"] { margin-right: auto; align-self: center; }
 
 /* --- Scrollbars --- */
 * { scrollbar-color: var(--line-strong) transparent; scrollbar-width: thin; }

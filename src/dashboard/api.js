@@ -833,17 +833,12 @@
       : creating ? (ids.length ? "existing apps " + ids.join(", ") + ", plus apps it creates" : "any app it creates")
       : scope.type === "apps" ? (ids.length ? ids.join(", ") : "none yet")
       : scope.app ? String(scope.app) : "unknown";
-    var lines = [
-      "You are deploying a stock PocketBase app on a hosted platform through its API. Put the key I give you in an $KEY environment variable or an Authorization header; never in a URL, a log or a committed file.",
-      "Management URL: " + where,
-      "Guide: " + where + "/SKILL.md",
-      "Read the guide first, then start at GET " + where + "/api/v1/info with the key as a Bearer token and read `caller` (your scope and the apps it names).",
-      "This key's scope: " + set + ".",
-      creating
-        ? "Your path is the guide's \"Create an app, then deploy\": POST /api/v1/apps, package a release, upload it, activate it and verify the live app."
-        : "Your path is the guide's \"Deploy to an existing app\": package a release, upload it, activate it only if `caller` shows deploy permission (upload-only stops at staging), then verify the live app.",
-    ];
-    return lines.join("\n");
+    var path = creating ? "Create an app, then deploy" : "Deploy to an existing app";
+    return [
+      "Deploy my PocketBase app. Read " + where + "/SKILL.md, then GET " + where + "/api/v1/info.",
+      "Send the key as a Bearer token from $KEY; never put it in a URL, log or committed file.",
+      "This key's scope: " + set + ". Follow \"" + path + "\" in the guide.",
+    ].join("\n");
   }
 
   /* The size a formatted value was made from (formatBytes: B, KiB, MiB, …), so a column

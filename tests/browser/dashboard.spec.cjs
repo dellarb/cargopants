@@ -1188,7 +1188,7 @@ async function main() {
     }
     assert.equal(await dialog.getByLabel("Upload code on popupnotes").isChecked(), true, "the created app keeps its grants for the retry");
     await dialog.getByRole("button", { name: "Create key" }).click();
-    await dialog.getByLabel(/New key token/).waitFor();
+    await dialog.getByLabel("API key", { exact: true }).waitFor();
     await dialog.getByRole("button", { name: /Dismiss/ }).click();
     const popupRow = page.locator("tr", { hasText: "popupnotes agent" });
     await popupRow.getByText("1 app", { exact: true }).first().waitFor();
@@ -1208,7 +1208,7 @@ async function main() {
     await form.getByLabel("Deploy & manage on notes").check();
     const dialog = page.locator("dialog");
     await dialog.getByRole("button", { name: "Create key" }).click();
-    const tokenInput = page.getByLabel(/New key token/);
+    const tokenInput = page.getByLabel("API key", { exact: true });
     await tokenInput.waitFor();
     const token = await tokenInput.inputValue();
     assert.ok(token.length > 20, "token should be shown in the create response");
@@ -1219,13 +1219,15 @@ async function main() {
       return input.selectionStart === 0 && input.selectionEnd === input.value.length;
     }), "the copied key matches the issued token");
     // Copy agent instructions: the exact management URL and intended scope, never the token.
-    const agentBtn = dialog.getByRole("button", { name: "Copy agent instructions" });
+    const agentBtn = dialog.getByRole("button", { name: "Copy agent prompt" });
     await agentBtn.waitFor();
     const agentPre = dialog.locator("pre.agent-instructions");
     const agentText = await agentPre.innerText();
     const origin = new URL(baseUrl).origin;
-    assert.ok(agentText.includes("Management URL: " + origin), "the management URL is exact: " + agentText);
-    assert.ok(agentText.includes("Guide: " + origin + "/SKILL.md"), "the guide URL is exact: " + agentText);
+    assert.equal(await dialog.getByLabel("API URL").inputValue(), origin, "the API URL has its own line");
+    await dialog.getByRole("button", { name: "Copy URL", exact: true }).click();
+    await dialog.getByRole("status").filter({ hasText: /^API URL copied\.$/ }).waitFor();
+    assert.ok(agentText.includes("Read " + origin + "/SKILL.md"), "the guide URL is exact: " + agentText);
     assert.ok(agentText.includes("GET " + origin + "/api/v1/info"), "the first call is the absolute /info URL");
     assert.match(agentText, /This key's scope: notes\./, "the intended scope is named");
     assert.match(agentText, /Deploy to an existing app/, "the existing-app path is named for a key that cannot create apps");
@@ -1741,7 +1743,7 @@ async function main() {
     // Create with the maximum box left blank: that is Unlimited.
     await dialog.getByLabel("Create apps").check();
     await dialog.getByRole("button", { name: "Create key" }).click();
-    await dialog.getByLabel(/New key token/).waitFor();
+    await dialog.getByLabel("API key", { exact: true }).waitFor();
     await dialog.getByRole("button", { name: /Dismiss/ }).click();
     await page.locator("tr", { hasText: "empty operator" }).getByText("unlimited", { exact: true }).waitFor();
 
@@ -1767,14 +1769,14 @@ async function main() {
     await dialog.getByRole("button", { name: "Create key" }).click();
     await dialog.getByText(/Choose at least one app, or allow this key to create apps/).waitFor();
     await page.screenshot({ path: path.join(evidenceDir, "key-wizard-refusal.png") });
-    assert.equal(await page.getByLabel(/New key token/).count(), 0, "no key issued on refusal");
+    assert.equal(await page.getByLabel("API key", { exact: true }).count(), 0, "no key issued on refusal");
     // The refusal keeps every choice already entered; nothing was issued.
     assert.equal(await dialog.getByLabel("Key name", { exact: true }).inputValue(), "nothing agent");
     assert.equal(await dialog.getByLabel("Create apps").isChecked(), false);
     await dialog.getByLabel("Deploy & manage on wizardapp").check();
     await dialog.getByLabel("Deploy & manage on notes").check();
     await dialog.getByRole("button", { name: "Create key" }).click();
-    await dialog.getByLabel(/New key token/).waitFor();
+    await dialog.getByLabel("API key", { exact: true }).waitFor();
     await dialog.getByRole("button", { name: /Dismiss/ }).click();
     // One key, several apps (the multi-app case).
     const setRow = page.locator("tr", { hasText: "nothing agent" });
@@ -1802,7 +1804,7 @@ async function main() {
     await dialog.getByLabel("Key name", { exact: true }).fill("explicit host");
     assert.equal(await dialog.getByLabel("Scope").count(), 0, "no type selector in the wizard");
     await dialog.getByRole("button", { name: "Create key" }).click();
-    await dialog.getByLabel(/New key token/).waitFor();
+    await dialog.getByLabel("API key", { exact: true }).waitFor();
     await dialog.getByRole("button", { name: /Dismiss/ }).click();
     // The host key lands in the host table, not among the app keys.
     const hostTable = page.locator(".card", { hasText: "Host Admin Keys" }).locator("table");
@@ -1845,7 +1847,7 @@ async function main() {
     await page.screenshot({ path: path.join(evidenceDir, "key-edit-wizard.png") });
     await dialog.getByRole("button", { name: "Save changes" }).click();
     // An edit never shows a token; it saves and returns to the list.
-    assert.equal(await page.getByLabel(/New key token/).count(), 0, "an edit must not issue a token");
+    assert.equal(await page.getByLabel("API key", { exact: true }).count(), 0, "an edit must not issue a token");
     await page.getByText(/Key settings saved\./).first().waitFor();
     const after = page.locator("tr", { hasText: "nothing agent" });
     await after.getByText("1 app", { exact: true }).first().waitFor();
@@ -1917,7 +1919,7 @@ async function main() {
     await page.screenshot({ path: path.join(evidenceDir, "key-wizard-admin-mobile.png") });
     await page.setViewportSize(wide);
     await dialog.getByRole("button", { name: "Create key" }).click();
-    await dialog.getByLabel(/New key token/).waitFor();
+    await dialog.getByLabel("API key", { exact: true }).waitFor();
     await dialog.getByRole("button", { name: /Dismiss/ }).click();
     const grants = async () => page.evaluate(async () => {
       const res = await fetch("/api/v1/keys", { credentials: "same-origin" });
@@ -1978,7 +1980,7 @@ async function main() {
     const form = page.locator("dialog form");
     await form.getByLabel("Key name", { exact: true }).fill("second operator");
     await form.getByRole("button", { name: "Create key" }).click();
-    const tokenInput = page.getByLabel(/New key token/);
+    const tokenInput = page.getByLabel("API key", { exact: true });
     await tokenInput.waitFor();
     const second = await tokenInput.inputValue();
     await page.getByRole("button", { name: /Dismiss/ }).click();
