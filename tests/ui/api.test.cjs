@@ -368,7 +368,8 @@ test("copy agent instructions: the management URL and scope, never a token", () 
   assert.match(single, /Read https:\/\/manage\.example\.test\/SKILL\.md,/, "the guide URL is exact");
   assert.match(single, /GET https:\/\/manage\.example\.test\/api\/v1\/info/, "/info first");
   assert.match(single, /This key's scope: notes\./);
-  assert.match(single, /Deploy to an existing app/);
+  assert.match(single, /Change or fix an existing app/);
+  assert.match(single, /^Work on my PocketBase app/);
   assert.equal(single.split("\n").length, 3, "the prompt stays short");
   assert.equal(/Create an app, then deploy/.test(single), false, "no create path for a key that cannot create apps");
   // A creating key gets the create-then-deploy path, from /info and the Create apps duty.
@@ -378,7 +379,7 @@ test("copy agent instructions: the management URL and scope, never a token", () 
   assert.match(creating, /Read https:\/\/manage\.example\.test\/SKILL\.md,/, "a trailing slash is dropped");
   assert.match(creating, /This key's scope: existing apps notes, plus apps it creates\./);
   assert.match(creating, /Create an app, then deploy/);
-  assert.equal(/Deploy to an existing app/.test(creating), false, "a creating key is told the create path");
+  assert.equal(/Change or fix an existing app/.test(creating), false, "a creating key is told the create path");
   const creatingEmpty = api.agentInstructions("https://m.test", { type: "apps", apps: [], app_management: { create_apps: true } });
   assert.match(creatingEmpty, /This key's scope: any app it creates\./);
   // Several apps are named; a one-app key names its app; a host key names everything.

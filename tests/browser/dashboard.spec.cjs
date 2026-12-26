@@ -1237,7 +1237,7 @@ async function main() {
     assert.ok(agentText.includes("Read " + origin + "/SKILL.md"), "the guide URL is exact: " + agentText);
     assert.ok(agentText.includes("GET " + origin + "/api/v1/info"), "the first call is the absolute /info URL");
     assert.match(agentText, /This key's scope: notes\./, "the intended scope is named");
-    assert.match(agentText, /Deploy to an existing app/, "the existing-app path is named for a key that cannot create apps");
+    assert.match(agentText, /Change or fix an existing app/, "the existing-app path is named for a key that cannot create apps");
     assert.equal(/Create an app, then deploy/.test(agentText), false, "no create path without Create apps");
     assert.equal(agentText.includes(token), false, "the copied instructions must never contain the token");
     assert.equal(await dialog.getByLabel("Create apps").isVisible().catch(() => false), false, "the form is hidden behind the token box");

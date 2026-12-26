@@ -54,7 +54,14 @@ fn read_data(pb_data: &Path) -> (String, Option<String>) {
 async fn deployed(h: &Harness, id: &str, version: &str, marker: &str) -> PathBuf {
     h.set_base_domain("example.test").await;
     h.create_app(id).await;
-    let zip = release_zip(version, "", &[("pb_public/index.html", b"hello")]);
+    let zip = release_zip(
+        version,
+        "",
+        &[
+            ("pb_public/index.html", b"hello"),
+            ("source/src/app.ts", b"src"),
+        ],
+    );
     let (s, b) = h.upload(id, BOOTSTRAP, zip).await;
     assert_eq!(s, StatusCode::CREATED, "{b}");
     let (idc, v) = (id.to_string(), version.to_string());

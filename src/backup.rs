@@ -809,6 +809,16 @@ pub async fn download(
         row.snapshot.chars().take(8).collect::<String>()
     );
     // The open handle outlives a retention pass that removes the file mid-download.
+    Ok(attachment(file, len, "application/zip", &name))
+}
+
+/// Stream `len` bytes of an open file as a download.
+pub(crate) fn attachment(
+    file: std::fs::File,
+    len: u64,
+    content_type: &str,
+    name: &str,
+) -> Response {
     let body = Body::from_stream(futures_util::stream::try_unfold(
         (tokio::fs::File::from_std(file), len),
         |(mut file, remaining)| async move {
@@ -821,9 +831,9 @@ pub async fn download(
             Ok(Some((axum::body::Bytes::from(chunk), (file, left))))
         },
     ));
-    Ok((
+    (
         [
-            (header::CONTENT_TYPE, "application/zip".to_owned()),
+            (header::CONTENT_TYPE, content_type.to_owned()),
             (header::CONTENT_LENGTH, len.to_string()),
             (header::CACHE_CONTROL, "no-store".to_owned()),
             (
@@ -833,8 +843,9 @@ pub async fn download(
         ],
         body,
     )
-        .into_response())
+        .into_response()
 }
+
 /// `DELETE /apps/{id}/backups/{backup}`: forget one archive before rotation would.
 pub async fn delete(
     State(p): State<Arc<Platform>>,

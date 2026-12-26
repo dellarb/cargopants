@@ -61,6 +61,7 @@ script: it reaches only the apps you give it, and on each one only the switches 
 | --- | --- | --- |
 | Create and delete apps | any app, any time | create apps (optional, capped) or delete apps already in its set |
 | Upload a release bundle | ✓ | with **Upload code** on that app |
+| Download an app's code, current or earlier versions | ✓ | with **Upload code** or **Deploy & manage** on that app |
 | Put a release live, roll back, delete an inactive one | ✓ | with **Deploy & manage** on that app |
 | Stop, start, restart, enable or disable an app | ✓ | with **Deploy & manage** on that app |
 | Set ordinary variables and secrets | ✓ | with **Deploy & manage** on that app |

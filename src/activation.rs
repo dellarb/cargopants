@@ -571,6 +571,54 @@ impl Platform {
         }
     }
 
+    /// D143: one release as a tar.gz, built into an unlinked temporary file so a slow
+    /// reader holds no lock and a deletion cannot cut the download short.
+    pub async fn release_archive(
+        self: &Arc<Self>,
+        id: &str,
+        version: &str,
+    ) -> Result<(std::fs::File, u64), ApiError> {
+        let app = self.app_row(id).await?;
+        if crate::validate::release_version(version).is_err() {
+            return Err(release_not_found(version));
+        }
+        let rt = self.runtime_for(&app.id, app.port);
+        let _publishing = rt.releases.lock().await;
+        let (idc, v) = (id.to_string(), version.to_string());
+        let row = self
+            .db
+            .run(move |c| db::get_release(c, &idc, &v))
+            .await?
+            .ok_or_else(|| release_not_found(version))?;
+        // Headroom for 512-byte tar headers on top of an incompressible tree.
+        let _space = self.reserve_space(row.size_bytes.max(0) as u64 + (8 << 20))?;
+        let app_dir =
+            checked_dir(&self.app_dir(id)).map_err(|e| ApiError::internal("app dir", e))?;
+        let dir = app_dir.join("releases").join(version);
+        // The `staging-` prefix gets a crash's leftover removed at startup.
+        let path = app_dir.join("tmp").join(format!(
+            "staging-download-{}",
+            crate::crypto::random_hex::<8>()
+        ));
+        tokio::task::spawn_blocking(move || -> std::io::Result<(std::fs::File, u64)> {
+            use std::{io::Seek, os::unix::fs::OpenOptionsExt};
+            let mut file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)?;
+            std::fs::remove_file(&path)?;
+            release::pack_tree(&dir, &mut file)?;
+            let len = file.stream_position()?;
+            file.rewind()?;
+            Ok((file, len))
+        })
+        .await
+        .map_err(|e| ApiError::internal("release download task", e))?
+        .map_err(|e| ApiError::internal("release download", e.kind()))
+    }
+
     /// Delete an inactive release: the row first, then the sealed tree (I10).
     pub async fn delete_release(
         self: &Arc<Self>,

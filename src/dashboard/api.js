@@ -835,9 +835,9 @@
       : creating ? (ids.length ? "existing apps " + ids.join(", ") + ", plus apps it creates" : "any app it creates")
       : scope.type === "apps" ? (ids.length ? ids.join(", ") : "none yet")
       : scope.app ? String(scope.app) : "unknown";
-    var path = creating ? "Create an app, then deploy" : "Deploy to an existing app";
+    var path = creating ? "Create an app, then deploy" : "Change or fix an existing app";
     return [
-      "Deploy my PocketBase app. Read " + where + "/SKILL.md, then GET " + where + "/api/v1/info.",
+      (creating ? "Deploy my PocketBase app. Read " : "Work on my PocketBase app. Read ") + where + "/SKILL.md, then GET " + where + "/api/v1/info.",
       "Send the key as a Bearer token from $KEY; never put it in a URL, log or committed file.",
       "This key's scope: " + set + ". Follow \"" + path + "\" in the guide.",
     ].join("\n");

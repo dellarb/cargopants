@@ -512,6 +512,14 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         None,
         post(upload_release).with_state(p.clone()),
     );
+    // D143: reading the code back needs either permission that can already write it.
+    r.add_release(
+        "GET",
+        "/api/v1/apps/{id}/releases/{version}/download",
+        AppPermission::Deploy,
+        Some(AppPermission::UploadReleases),
+        get(download_release).with_state(p.clone()),
+    );
     r.add(
         "DELETE",
         "/api/v1/apps/{id}/releases/{version}",
@@ -4514,6 +4522,19 @@ async fn list_releases(
     Ok(ok(p.list_releases(&id).await?))
 }
 
+async fn download_release(
+    State(p): State<Arc<Platform>>,
+    Path((id, version)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let (file, len) = p.release_archive(&id, &version).await?;
+    Ok(crate::backup::attachment(
+        file,
+        len,
+        "application/gzip",
+        &format!("{id}-{version}.tar.gz"),
+    ))
+}
+
 /// D23: the upload body is read within 120 s and is at most the archive limit.
 const UPLOAD_READ: Duration = Duration::from_secs(120);
 
@@ -4560,9 +4581,10 @@ async fn upload_release(
         let hash = fields.next().ok_or_else(bad)?;
         let replace: Vec<String> = fields.map(str::to_owned).collect();
         if format != crate::release::ArchiveFormat::Tar
-            || replace
-                .iter()
-                .any(|d| !crate::release::NATIVE_DIRS.contains(&d.as_str()))
+            || replace.iter().any(|d| {
+                d != crate::release::SOURCE_DIR
+                    && !crate::release::NATIVE_DIRS.contains(&d.as_str())
+            })
         {
             return Err(bad());
         }

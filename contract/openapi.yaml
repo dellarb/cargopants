@@ -1207,14 +1207,15 @@ paths:
         (`application/x-tar`), ≤ 64 MiB on the wire, read within 120 s; the bytes
         must parse as the declared format. Both wire formats carry the same tree
         (manifest.json at the root after any `./` names are stripped, plus the
-        native directories and optional D135 executable) and hash identically (D8).
+        native directories, optional `source/` (D143) and optional D135
+        executable) and hash identically (D8).
         Four uploads can buffer and process archives across the host.
         Additional uploads get `503 capacity` before body buffering.
         Incomplete measurement of a configured allowance returns `500 internal`.
         Concurrent archive transfers reserve free space during writes (D32).
         For a partial plain tar upload, X-Release-Base selects a stored release
         by version and hash (D126). Include the complete new manifest. Listed
-        native folders replace their entire contents. Other files overwrite
+        native folders (or `source`, D143) replace their entire contents. Other files overwrite
         exact paths and all remaining files carry forward. Invalid selections
         return 400. The merged tree must meet the normal release limits.
         Version comes from `manifest.json`. Same version + same
@@ -1245,7 +1246,7 @@ paths:
         - $ref: "#/components/parameters/ReleaseNotes"
         - name: X-Release-Base
           in: header
-          description: Space-separated base version, content_hash and optional native folders to replace (plain tar only).
+          description: Space-separated base version, content_hash and optional native folders or `source` to replace (plain tar only).
           schema: {type: string}
           required: false
       requestBody:
@@ -1278,6 +1279,36 @@ paths:
         "422": {$ref: "#/components/responses/Unprocessable"}
         "500": {$ref: "#/components/responses/Internal"}
         "503": {$ref: "#/components/responses/Unavailable"}
+        "507": {$ref: "#/components/responses/InsufficientStorage"}
+  /api/v1/apps/{id}/releases/{version}/download:
+    parameters:
+      - $ref: "#/components/parameters/AppIdPath"
+      - $ref: "#/components/parameters/VersionPath"
+    get:
+      tags: [releases]
+      operationId: downloadRelease
+      summary: Download one release's code as a tar.gz (D143).
+      description: |
+        The stored release tree (manifest.json, the native directories, optional
+        `source/` and D135 executable) as a gzipped tar that the upload route
+        accepts unchanged: unmodified, it has the same content hash (D8). It
+        holds code only, never `pb_data` or variable values. Any retained
+        version can be fetched, active or not. No worker is touched.
+      x-status: implemented
+      x-phase: 2
+      x-scopes: [host, app]
+      x-app-permission: deploy
+      x-app-permission-also: upload_releases
+      responses:
+        "200":
+          description: The release archive.
+          content:
+            application/gzip:
+              schema: {type: string, contentMediaType: application/gzip}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "500": {$ref: "#/components/responses/Internal"}
         "507": {$ref: "#/components/responses/InsufficientStorage"}
   /api/v1/apps/{id}/releases/{version}:
     parameters:

@@ -186,6 +186,7 @@ manifest.json
 pb_hooks/        # *.pb.js
 pb_migrations/   # *.js
 pb_public/       # built static frontend
+source/          # optional: what pb_public was built from; stored, never served or run (D143)
 ```
 
 `manifest.json`:
@@ -211,7 +212,7 @@ pb_public/       # built static frontend
   version, release, data and variables back. There is no downgrade except
   restoring that checkpoint with its data, which only a host can do (D136).
 - Missing directories are fine. No symlinks, no `node_modules`, no native
-  binaries, nothing outside those four entries. Paths that differ only by
+  binaries, nothing outside those five entries. Paths that differ only by
   case or Unicode normalisation are refused as duplicates.
 - Hooks run in a sandbox. Starting programs (`$os.cmd`, `$os.exec`), `chmod` and creating links
   fail; give a file's mode when you create it, and put temporary files under
@@ -298,6 +299,8 @@ curl -s -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/jso
   plain text and is never rendered or executed. It cannot be changed later: a
   repeat upload of the same version keeps the note stored the first time. It
   is outside the content hash, so it never causes `409 version_conflict`.
+- `GET /api/v1/apps/$APP/releases/<version>/download` returns that release's code as tar.gz
+  (`deploy` or `upload_releases`; D143). Upload accepts it again unchanged.
 - `GET /api/v1/apps/$APP/releases` lists them, newest first, with `active` and
   `staged` (D85: never activated; the dashboard offers Promote, which is this same
   `PUT /active`, with the same backup, health check and rollback). A key with only

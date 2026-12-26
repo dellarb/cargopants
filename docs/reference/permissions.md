@@ -24,7 +24,8 @@ Callers:
 
 **Upload code** (`upload_releases`) stages complete or partial bundles.
 **Deploy & manage** (`deploy`) activates, rolls back and deletes inactive releases,
-controls app availability, variables, logs, external names and PocketBase runtime upgrades. Either reads release views.
+controls app availability, variables, logs, external names and PocketBase runtime upgrades. Either reads release views
+and downloads release code (D143).
 Deployed code has database access independently of these API grants.
 **Data access** (`data_access`, D127) discovers ordinary base collections and reads,
 creates, updates and deletes records across them, bypassing application rules.
@@ -76,6 +77,7 @@ required key switch. App-key discovery is independent of switches.
 | POST | /api/v1/apps/{id}/disable | – | ✓ | ✓ | 3 | sets the mode to disabled, no access at all (D79); an app key with Deploy on this app only (D64) | deploy |
 | GET | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | | deploy or upload_releases |
 | POST | /api/v1/apps/{id}/releases | – | ✓ | ✓ | 2 | stores a release without running it (D85); app keys are revalidated before either existing-version or create responses | upload_releases |
+| GET | /api/v1/apps/{id}/releases/{version}/download | – | ✓ | ✓ | 2 | the release's code as tar.gz; no data or variables (D143) | deploy or upload_releases |
 | DELETE | /api/v1/apps/{id}/releases/{version} | – | ✓ | ✓ | 2 | inactive only; Deploy, not Upload Releases (D85) | deploy |
 | GET | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | | deploy or upload_releases |
 | PUT | /api/v1/apps/{id}/active | – | ✓ | ✓ | 2 | Promote and Activate (D85); implicit restart allowed for app keys; either caller can poll GET /active after a timeout | deploy |

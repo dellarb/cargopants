@@ -48,13 +48,15 @@ manifest.json     {"version":"1.0.0","pocketbase":"<version>"}
 pb_public/        static files or a built frontend
 pb_hooks/         *.pb.js
 pb_migrations/    *.js
+source/           if pb_public is built: its source, so it can be fixed later
 ```
 
 `pocketbase` must match the app exactly: read it from `GET $API/api/v1/apps/$APP`.
-Leave out any folder you don't use.
+Leave out any folder you don't use. Keep secrets, `.env` files and `node_modules` out of `source/`.
 
 ```sh
-(cd my-app && tar -czf ../release.tgz manifest.json $(ls -d pb_public pb_hooks pb_migrations 2>/dev/null))
+(cd my-app && tar -czf ../release.tgz --exclude=node_modules --exclude='.env*' \
+  manifest.json $(ls -d pb_public pb_hooks pb_migrations source 2>/dev/null))
 ```
 
 ## 4. Upload, deploy, check
@@ -84,7 +86,24 @@ If a release does not start, the previous code comes back
 - **Base collections have no `created` or `updated`** unless you add `autodate` fields.
 - **No starting programs, no `chmod`, no links.** Temporary files go under `$os.getenv("TMPDIR")`.
 - **Your app needs its own sign-in.** The PocketBase admin and superuser API are off for app keys.
-- **Zip only the four entries above.** `.DS_Store`, `__MACOSX` and `node_modules` are refused.
+- **Zip only the five entries above.** `.DS_Store`, `__MACOSX` and `node_modules` are refused.
+
+## Change or fix an existing app
+
+Start from what is running, not from a guess. Needs `upload_releases` or `deploy`.
+
+```sh
+curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/apps/$APP/active"    # active version
+curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/apps/$APP/releases"  # all versions
+mkdir my-app && curl -sf -H "Authorization: Bearer $KEY" \
+  "$API/api/v1/apps/$APP/releases/$VERSION/download" | tar -xzf - -C my-app
+```
+
+With `deploy`, read the logs (step 4) before changing anything. Edit, give `manifest.json`
+a new `version`, then repeat steps 3 and 4. To compare or go back, download an earlier version.
+
+If `pb_public/` is a build, edit `source/`, rebuild and upload both. With no `source/`, only
+the built files exist: say so before editing minified code.
 
 ## When it says no
 

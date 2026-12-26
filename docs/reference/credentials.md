@@ -197,7 +197,7 @@ by default — plus the key's name and expiry; step 2 picks existing apps with
 their per-app permissions. With Create apps and Delete apps off you must choose
 at least one app; with Create apps on you may finish with none. No app is
 preselected: a row is in the key's set exactly when at least one of its three
-switches is ticked. **Upload code** stages bundles. **Deploy & manage** controls
+switches is ticked. **Upload code** stages bundles. It and **Deploy & manage** can each download release code. **Deploy & manage** controls
 releases, runtime availability, variables, secrets, logs and external domains.
 **Data access** bypasses app rules for record reads, creation, edits and deletion
 across all current and future ordinary base collections. Discover supported fields

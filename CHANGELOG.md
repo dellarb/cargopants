@@ -7,8 +7,11 @@ Releases publish the image for linux/amd64 and linux/arm64 to
 README quick start pulls `latest`; the product is in development until the
 first release is tagged.
 
-## V1 candidate (decisions D1–D142)
+## V1 candidate (decisions D1–D143)
 
+- **Hand an app to a cold agent (D143).** A key with Upload code or Deploy & manage can download
+  the current or any earlier release. Releases may include a `source/` folder for the frontend
+  source. Upload-only keys issued before this can now read their app's code.
 - **Security: importing can no longer grant host-only settings (D142).** A key with only Create
   apps could import an archive that turned on LAN egress, the public PocketBase dashboard or other
   host settings. Such imports now get the host's app defaults. Host imports are unchanged. Review

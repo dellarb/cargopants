@@ -11,7 +11,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::{Cursor, Read, Seek, SeekFrom, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -20,6 +20,9 @@ use zip::{CompressionMethod, ZipArchive};
 
 /// Standard PocketBase directories, present even when empty.
 pub const NATIVE_DIRS: [&str; 3] = ["pb_hooks", "pb_migrations", "pb_public"];
+/// D143: optional source of whatever `pb_public` was built from. Stored and downloadable,
+/// never served, linked into a worker or executed.
+pub const SOURCE_DIR: &str = "source";
 
 /// D7 default limits (host settings).
 #[derive(Clone, Copy, Debug)]
@@ -216,13 +219,14 @@ pub(crate) fn check_path(raw: &[u8]) -> Result<(String, bool), ArchiveError> {
     let (body, is_dir) = portable_path(raw)?;
     let top = body.split('/').next().unwrap_or_default();
     let allowed = if !body.contains('/') {
-        (top == MANIFEST_FILE && !is_dir) || (NATIVE_DIRS.contains(&top) && is_dir)
+        (top == MANIFEST_FILE && !is_dir)
+            || ((NATIVE_DIRS.contains(&top) || top == SOURCE_DIR) && is_dir)
     } else {
-        NATIVE_DIRS.contains(&top)
+        NATIVE_DIRS.contains(&top) || top == SOURCE_DIR
     };
     if !(allowed || body == "pb_runtime" && is_dir || body == crate::custom::FILE && !is_dir) {
         return Err(invalid(
-            "expected manifest.json, pb_hooks/, pb_migrations/, pb_public/ or pb_runtime/pocketbase",
+            "expected manifest.json, pb_hooks/, pb_migrations/, pb_public/, source/ or pb_runtime/pocketbase",
             Some(&body),
         ));
     }
@@ -1216,6 +1220,45 @@ pub fn extract(
         content_hash: hash_lines(lines.values()),
         size_bytes: total,
     })
+}
+
+/// D143: a published release tree as a tar.gz that the upload route accepts again.
+pub fn pack_tree(root: &Path, out: impl Write) -> std::io::Result<()> {
+    let gz = flate2::write::GzEncoder::new(out, flate2::Compression::fast());
+    let mut tar = tar::Builder::new(gz);
+    let mut pending = vec![root.to_owned()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            if !meta.is_file() {
+                return Err(std::io::Error::other(
+                    "the release tree contains a link or a special file",
+                ));
+            }
+            let name = path
+                .strip_prefix(root)
+                .map_err(|_| std::io::Error::other("release path outside its root"))?;
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&path)?;
+            let mut header = tar::Header::new_gnu();
+            header.set_size(meta.len());
+            header.set_mtime(meta.mtime().max(0) as u64);
+            header.set_mode(if name == Path::new(crate::custom::FILE) {
+                0o755
+            } else {
+                0o644
+            });
+            tar.append_data(&mut header, name, file)?;
+        }
+    }
+    tar.into_inner()?.finish()?.flush()
 }
 
 /// Make a published release root read-only (`0555`) and durable.

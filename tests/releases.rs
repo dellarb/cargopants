@@ -2250,3 +2250,71 @@ async fn a_deletion_that_cannot_finish_does_not_keep_the_gateway_down() {
         "the next start finishes it"
     );
 }
+
+async fn download(h: &Harness, path: &str, key: &str) -> (StatusCode, Vec<u8>) {
+    use tower::ServiceExt;
+    let req = axum::http::Request::get(path)
+        .header("host", MGMT)
+        .header("authorization", format!("Bearer {key}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let resp = h.shared.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let body = axum::body::to_bytes(resp.into_body(), 8 * 1024 * 1024)
+        .await
+        .unwrap();
+    (status, body.to_vec())
+}
+
+#[tokio::test]
+async fn keys_with_code_access_download_any_release_and_it_uploads_back_unchanged() {
+    let h = Harness::new().await;
+    app_with_base(&h, "alpha").await;
+    h.create_app("bravo").await;
+    let files: &[(&str, &[u8])] = &[
+        ("pb_hooks/main.pb.js", b"// hook"),
+        ("pb_public/app.js", b"built"),
+        ("source/src/app.ts", b"original"),
+    ];
+    let (s, b) = h
+        .upload("alpha", BOOTSTRAP, release_zip("1", "", files))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    assert_eq!(
+        h.upload("alpha", BOOTSTRAP, release_zip("2", "", &[]))
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    seed_active(&h, "alpha", "2", "ok");
+    let key = |permissions: Value| issue_key(&h, single("alpha", permissions));
+    let upload = key(json!({"upload_releases": true})).await;
+    let deploy = key(json!({"deploy": true})).await;
+    let data = key(json!({"data_access": true})).await;
+
+    // The earlier, inactive version, with either code permission.
+    let url = "/api/v1/apps/alpha/releases/1/download";
+    let (s, archive) = download(&h, url, &upload).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(download(&h, url, &deploy).await.0, StatusCode::OK);
+    assert_eq!(download(&h, url, &data).await.0, StatusCode::FORBIDDEN);
+    for missing in [
+        "/api/v1/apps/bravo/releases/1/download",
+        "/api/v1/apps/alpha/releases/9/download",
+    ] {
+        assert_eq!(
+            download(&h, missing, &upload).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    // Same version, same hash: the upload route takes the download as it is.
+    let (s, b) = h
+        .upload_typed("alpha", &upload, archive, "application/gzip")
+        .await;
+    assert_eq!((s, &b["created"]), (StatusCode::OK, &json!(false)), "{b}");
+    // Nothing is left in the app's temporary directory.
+    assert_eq!(
+        entries(&h.p.app_dir("alpha").join("tmp")),
+        Vec::<String>::new()
+    );
+}
