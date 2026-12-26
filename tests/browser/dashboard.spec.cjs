@@ -1952,7 +1952,15 @@ async function main() {
     async function create(id) {
       await page.locator('[data-nav="apps"]').click();
       await page.getByRole("button", { name: "New app" }).click();
-      await dialog.getByLabel(/App ID/).fill(id);
+      const appId = dialog.getByLabel(/App ID/);
+      if (id === "samplepocket") {
+        await appId.fill("bad name");
+        assert.equal(await appId.inputValue(), "badname", "spaces are removed as the ID is entered");
+        assert.match(await dialog.locator("#new-app-id-feedback").innerText(), /invalid character was removed/);
+        await appId.fill("ab--c");
+        assert.match(await dialog.locator("#new-app-id-feedback").innerText(), /one hyphen at a time/);
+      }
+      await appId.fill(id);
       await dialog.getByRole("button", { name: "Create app" }).click();
       await dialog.getByText("What goes in " + id + "?").waitFor();
     }

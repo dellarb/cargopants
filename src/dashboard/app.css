@@ -242,6 +242,9 @@ label.field {
   font-weight: 550; font-size: 0.875rem; color: var(--ink-2);
 }
 label.field .hint { display: block; font-weight: 400; color: var(--muted); font-size: 0.8125rem; line-height: 1.45; }
+.app-id-feedback { min-height: 1.2em; }
+.app-id-feedback.is-valid { color: var(--ok); }
+.app-id-input[aria-invalid="true"] { border-color: var(--bad); }
 input[type="text"], input[type="password"], input[type="email"], input[type="number"],
 input[type="search"], input[type="datetime-local"], input[type="time"], input[type="url"], select, textarea {
   width: 100%;

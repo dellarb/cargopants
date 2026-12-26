@@ -1536,7 +1536,10 @@
 
   function openCreateAppDialog(onCreated) {
     var alertSlot = el("div", null);
-    var idInput = textInput({ placeholder: "notes", required: true });
+    var idInput = textInput({ class: "app-id-input", placeholder: "notes", required: true, maxlength: 32, autocomplete: "off", autocapitalize: "none", spellcheck: "false" });
+    var idFeedback = el("span", { class: "hint app-id-feedback", role: "status", "aria-live": "polite" });
+    idFeedback.id = "new-app-id-feedback";
+    idInput.setAttribute("aria-describedby", idFeedback.id);
     var hostInput = textInput({ placeholder: "notes.example.org" });
     var modeSelect = choiceInput([
       { value: "on-demand", label: "On demand", title: "Starts on the first request and sleeps when idle" },
@@ -1559,12 +1562,55 @@
     // The address the app gets, as it is typed. Without an app base it hangs off this hostname.
     var appBase = location.hostname;
     var address = el("p", { class: "app-address mono", "aria-live": "polite" });
+    var rejectedIdCharacter = false;
+    function appIdProblem(id) {
+      if (!id) return "Use 3–32 lowercase letters, digits or hyphens. Start with a letter and end with a letter or digit.";
+      if (!/^[a-z]/.test(id)) return "Start with a lowercase letter.";
+      if (id.length < 3) return "Use at least 3 characters.";
+      if (id.length > 32) return "Use no more than 32 characters.";
+      if (!/^[a-z][a-z0-9-]*[a-z0-9]$/.test(id)) return "End with a lowercase letter or digit.";
+      if (id.slice(2, 4) === "--") return "Use only one hyphen at a time in positions 3–4.";
+      return "";
+    }
+    function showIdFeedback() {
+      var problem = appIdProblem(idInput.value);
+      idFeedback.textContent = rejectedIdCharacter ? "Use lowercase letters, digits and hyphens only; the invalid character was removed." : (problem || "App ID is valid.");
+      idFeedback.classList.toggle("is-valid", !problem && !rejectedIdCharacter);
+      idInput.setAttribute("aria-invalid", problem && idInput.value ? "true" : "false");
+    }
+    idInput.addEventListener("beforeinput", function (event) {
+      if (event.data && /[^a-z0-9-]/.test(event.data)) {
+        event.preventDefault();
+        rejectedIdCharacter = true;
+        showIdFeedback();
+      } else {
+        rejectedIdCharacter = false;
+      }
+    });
+    idInput.addEventListener("paste", function (event) {
+      var pasted = event.clipboardData && event.clipboardData.getData("text");
+      if (pasted && /[^a-z0-9-]/.test(pasted)) {
+        event.preventDefault();
+        rejectedIdCharacter = true;
+        showIdFeedback();
+      }
+    });
+    idInput.addEventListener("input", function () {
+      var filtered = idInput.value.replace(/[^a-z0-9-]/g, "").slice(0, 32);
+      if (filtered !== idInput.value) {
+        var cursor = Math.min(idInput.selectionStart || 0, filtered.length);
+        idInput.value = filtered;
+        idInput.setSelectionRange(cursor, cursor);
+        rejectedIdCharacter = true;
+      }
+      preview();
+    });
     function preview() {
       var id = idInput.value.trim();
       address.classList.toggle("muted", !id);
       address.textContent = appUrl((id || "your-app") + "." + appBase);
+      showIdFeedback();
     }
-    idInput.addEventListener("input", preview);
     preview();
     var versions = (state.pocketbaseVersions || []).slice().reverse();
     var pocketbaseSelect = selectInput(versions.map(function (v) {
@@ -1580,7 +1626,7 @@
       busyLabel: "Creating…",
       nodes: [
         alertSlot,
-        field("App ID", idInput, "Lowercase letters, digits and hyphens. It becomes the address, and it's for keeps."),
+        field("App ID", idInput, idFeedback),
         address,
         el("details", { class: "advanced" }, el("summary", null, "Advanced"),
           el("div", { class: "form-grid" },
@@ -1594,8 +1640,9 @@
       ],
       action: async function () {
         await hostDefaultsPromise;
-        if (!idInput.value.trim()) {
-          alertSlot.appendChild(alertBox("error", null, "Give the app an ID."));
+        if (appIdProblem(idInput.value)) {
+          showIdFeedback();
+          idInput.focus();
           return false;
         }
         var password = pwInput.value;
