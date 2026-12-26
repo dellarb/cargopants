@@ -364,6 +364,8 @@ pub async fn build(
     // window (host setting on) as before.
     for (id, d) in p.db.run(|c| crate::db::all_cron(c)).await? {
         if let Some(rt) = p.existing_runtime(&id) {
+            // D141: also for schedules an older gateway stored as plannable.
+            let d = p.pin_cron_timezone(&id, &rt, d).await;
             rt.cron.lock().expect("cron").discovery = Some(d);
         }
     }

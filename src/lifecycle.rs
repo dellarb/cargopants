@@ -997,6 +997,8 @@ impl Platform {
                     .await?;
             }
             crate::cron::reset(&tmp);
+            // D141: a restore may have rebuilt the release under the same version.
+            rt.cron.lock().expect("cron").timezone = None;
             Ok::<_, anyhow::Error>((binary, uid, app_dir, release, tmp, env, secrets, opts))
         }
         .await;
@@ -1985,7 +1987,35 @@ impl Platform {
             let Some(first) = o.first else { return };
             crate::cron::Discovery::from_reports(version, &first, o.latest.as_deref())
         };
+        let found = self.pin_cron_timezone(&rt.id, rt, found).await;
         self.record_cron(&rt.id, rt, found).await;
+    }
+
+    /// D141: apply the cron-timezone rule to a planned discovery. A release is immutable, so it
+    /// is searched once per version.
+    pub async fn pin_cron_timezone(
+        &self,
+        id: &str,
+        rt: &AppRuntime,
+        d: crate::cron::Discovery,
+    ) -> crate::cron::Discovery {
+        if d.status != crate::cron::Status::Scheduled {
+            return d;
+        }
+        let cached = rt.cron.lock().expect("cron").timezone.clone();
+        let sets = match cached {
+            Some((version, sets)) if version == d.version => sets,
+            _ => {
+                let release = self.app_dir(id).join("releases").join(&d.version);
+                let sets =
+                    tokio::task::spawn_blocking(move || crate::cron::sets_timezone(&release))
+                        .await
+                        .unwrap_or(true);
+                rt.cron.lock().expect("cron").timezone = Some((d.version.clone(), sets));
+                sets
+            }
+        };
+        d.pin_timezone(sets)
     }
 
     /// D36: the last look before an idle stop. A request makes the worker's hook publish the

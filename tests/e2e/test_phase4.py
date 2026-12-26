@@ -179,6 +179,28 @@ def deploy_queue(gw, app, **variables):
     assert s == 200, (s, b)
 
 
+# The stock JSVM API as documented: one zone for the cron ticker, and for local display.
+ZONED_HOOKS = """
+const zone = new Timezone("ZONE");
+$app.cron().setTimezone(zone);
+cronAdd("local", $os.getenv("JOB_SCHEDULE"), () => console.log("LOCAL ran"));
+routerAdd("GET", "/api/t/clock", (e) => {
+    const zone = new Timezone("ZONE");
+    const at = (utc) => new DateTime(utc).time().in(zone).format("15:04 -0700");
+    return e.json(200, [at("2026-10-03 15:59:00.000Z"), at("2026-10-03 16:00:00.000Z"),
+                        at("2027-04-03 15:59:00.000Z"), at("2027-04-03 16:00:00.000Z"),
+                        new DateTime().time().in(zone).format("15:04")]);
+});
+routerAdd("GET", "/api/t/drop", (e) => { cronRemove("local"); return e.json(200, {}); });
+routerAdd("GET", "/api/t/zoneinfo", (e) => {
+    const can = (f) => { try { f(); return true; } catch (_) { return false; } };
+    const file = "/usr/share/zoneinfo/Australia/Perth";
+    return e.json(200, [can(() => $os.readFile(file)), can(() => $os.writeFile(file, "x", 0o600)),
+                        can(() => $os.readFile("/usr/share/common-licenses/GPL-3"))]);
+});
+"""
+
+
 def app_identity(gw, app):
     """The app's D49 identity from the platform DB (the `uid` column)."""
     import sqlite3
@@ -939,6 +961,81 @@ class ScheduledJobs(unittest.TestCase):
                 wait_for(lambda: view("boot")[:2] == ("scheduled", [("boot", changed)]), 20, "rediscovery")
                 dormant("boot", 20)
                 self.assertIsNotNone(view("boot")[2])
+            finally:
+                gw.stop()
+
+    def test_a_cron_timezone_is_followed_by_pocketbase_and_never_slept_through(self):
+        # The host cannot read PocketBase's cron timezone, so an app that sets one is kept
+        # awake while it has jobs; PocketBase then runs them in its own zone, DST included.
+        with Workdir() as root:
+            gw = new_gateway(root)
+            try:
+                s, _, b = gw.api("PATCH", "/api/v1/host/settings", {"scheduled_jobs_may_sleep": True})
+                self.assertEqual(s, 200, b)
+
+                def jobs(app):
+                    r = app_state(gw, app)["resources"]
+                    return r["scheduled_jobs"]["status"], r["next_wake_at"]
+
+                def call(app, path):
+                    s, _, b = gw.host(host_of(app), path=path)
+                    self.assertEqual(s, 200, b)
+                    return b
+
+                def dormant(app):
+                    wait_for(lambda: worker_pid(gw.app_port(app)) is None, 15, f"{app} asleep")
+
+                def deploy_zoned(app, zone, expr):
+                    gw.create_app(app)
+                    set_ok(gw, app, JOB_SCHEDULE=expr, PLATFORM_IDLE_TIMEOUT="2")
+                    release = zip_release("basic", {
+                        "manifest.json": json.dumps({"version": "1", "pocketbase": LATEST}),
+                        "pb_hooks/zone.pb.js": ZONED_HOOKS.replace("ZONE", zone)})
+                    s, _, b = gw.upload(app, release)
+                    assert s == 201, (s, b)
+                    s, _, b = gw.activate(app, "1")
+                    assert s == 200, (s, b)
+
+                # Perth is UTC+8 all year: due at this local minute, eight hours "ago" in UTC.
+                due = due_after(30)
+                local = due + dt.timedelta(hours=8)
+                deploy_zoned("perth", "Australia/Perth", f"{local.minute} {local.hour} * * *")
+                deploy_zoned("sydney", "Australia/Sydney", "0 3 * * *")
+                # Without a cron timezone nothing changes: UTC wake planned, app asleep.
+                later = due + dt.timedelta(hours=3)
+                deploy(gw, "utc", JOB_SCHEDULE=f"0 {later.hour} * * *", PLATFORM_IDLE_TIMEOUT="2")
+                dormant("utc")
+                wake = later.replace(minute=0) - dt.timedelta(seconds=30)
+                self.assertEqual(jobs("utc"), ("scheduled", wake.strftime("%Y-%m-%dT%H:%M:%SZ")))
+
+                for app in ("perth", "sydney"):
+                    self.assertEqual(jobs(app), ("always-on-fallback", None), app)
+                self.assertEqual(call("perth", "/api/t/clock")[:4],
+                                 ["23:59 +0800", "00:00 +0800", "23:59 +0800", "00:00 +0800"])
+                self.assertEqual(call("sydney", "/api/t/clock")[:4],
+                                 ["01:59 +1000", "03:00 +1100", "02:59 +1100", "02:00 +1000"])
+                self.assertEqual(call("perth", "/api/t/zoneinfo"), [True, False, False])
+
+                pid = worker_pid(gw.app_port("perth"))
+                wait_for(lambda: any("LOCAL ran" in e["message"] for e in logs(gw, "perth", source="app")),
+                         100, "the job at its Perth minute")
+                self.assertEqual(worker_pid(gw.app_port("perth")), pid, "awake throughout")
+
+                # A restart keeps it that way, also over a schedule an older gateway stored as
+                # plannable; removing the job lets the app sleep again.
+                gw.stop()
+                import sqlite3
+                with sqlite3.connect(gw.data / "platform.db") as c:
+                    n = c.execute("UPDATE cron_schedules SET status = 'scheduled', reason = NULL "
+                                  "WHERE app_id = 'sydney'").rowcount
+                c.close()
+                self.assertEqual(n, 1)
+                gw.start()
+                wait_for(lambda: worker_pid(gw.app_port("sydney")) is not None, 20, "sydney kept awake")
+                call("sydney", "/api/t/drop")
+                wait_for(lambda: jobs("sydney") == ("none", None), 10, "the removed job")
+                dormant("sydney")
+                dormant("utc")
             finally:
                 gw.stop()
 

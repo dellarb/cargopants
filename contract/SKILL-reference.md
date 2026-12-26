@@ -520,11 +520,31 @@ needs_attention` means automatic retries stopped, so fix the cause and repeat th
   shows the app as `always-on-fallback`: it is kept awake while that job is
   registered, with `PLATFORM_MODE` unchanged either way. A queue app should
   therefore `cronRemove` its tick when the queue is empty, and re-register any
-  job it still needs in `onBootstrap` from stored data. Named timezones
-  (`new Timezone("Australia/Perth")`) work; cron expressions are UTC.
+  job it still needs in `onBootstrap` from stored data.
+  Cron expressions are UTC unless you set a zone with PocketBase's own API,
+  which takes a `Timezone` value, not a string
+  ([JSVM `Timezone`](https://pocketbase.io/jsvm/classes/Timezone.html)):
+
+  ```js
+  const zone = new Timezone("Australia/Perth");
+  $app.cron().setTimezone(zone);
+
+  // local time for display (Go layout)
+  new DateTime().time().in(zone).format("2006-01-02 15:04 MST");
+  ```
+
+  Inside a `routerAdd` or `cronAdd` handler create `zone` again: handlers do
+  not see the file's variables. `Intl` and the `timeZone` option of
+  `toLocaleString` are not available (PocketBase's JavaScript engine).
+  The host cannot read the cron zone back, so a release whose `pb_hooks` or
+  `pb_migrations` mention `setTimezone` (even in a comment, or for `UTC`)
+  never sleeps between jobs: it shows `always-on-fallback` while it has any.
+  In daylight-saving zones such as `Australia/Sydney`, a job timed in the hour
+  skipped in spring does not run that day, and one in the repeated autumn hour
+  runs twice.
   Schedules the host cannot reliably
-  detect (unknown discovery, a hook-name collision, a changed cron timezone
-  or interval, which it cannot see) are not pinned: use `always-on` for
+  detect (unknown discovery, a hook-name collision, a changed cron
+  interval, or a `setTimezone` call hidden from a text search) are not pinned: use `always-on` for
   those and for critical jobs. A job due while the app cannot start
   (disabled, cooling down, host full) does not run, and PocketBase does not
   catch up missed runs; there is no replay. A report-only monitor shows, per

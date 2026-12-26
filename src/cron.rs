@@ -10,6 +10,9 @@
 //! check), and again every minute while it runs. It also wraps each app job so a run leaves a
 //! `run-*` marker while it executes. Expressions are evaluated here with PocketBase's own
 //! grammar and semantics (`tools/cron`, v0.43.1) in UTC, the worker's and PocketBase's default.
+//!
+//! An app may move PocketBase's ticker to another zone (`$app.cron().setTimezone`). PocketBase
+//! has no way to read it back, so wakes cannot be planned for such a release (D141).
 
 use serde::Deserialize;
 use std::{
@@ -344,6 +347,17 @@ impl Discovery {
         }
     }
 
+    /// D141: a release that sets the cron timezone is never planned in UTC: while it has jobs
+    /// the app is kept awake and PocketBase runs them in its own zone.
+    pub fn pin_timezone(mut self, sets_timezone: bool) -> Discovery {
+        if sets_timezone && self.status == Status::Scheduled {
+            self.status = Status::Fallback(
+                "the release calls setTimezone on the cron scheduler, which PocketBase cannot report back, so wakes cannot be planned; the app is kept awake while it has scheduled jobs".into(),
+            );
+        }
+        self
+    }
+
     /// The earliest due minute at or after `from` among the app jobs.
     pub fn next_due(&self, from: OffsetDateTime) -> Option<OffsetDateTime> {
         if self.status != Status::Scheduled {
@@ -354,6 +368,37 @@ impl Discovery {
             .filter_map(|j| Schedule::parse(&j.expression)?.next_due(from))
             .min()
     }
+}
+
+/// D141: whether the release's server-side code names `setTimezone`. A plain text search, not
+/// parsing: any mention counts (even a comment, or `"UTC"`), and an unreadable tree counts too,
+/// because the mistake that costs a missed job is the other one.
+pub fn sets_timezone(release: &Path) -> bool {
+    fn scan(dir: &Path) -> std::io::Result<bool> {
+        const NEEDLE: &[u8] = b"setTimezone";
+        for e in fs::read_dir(dir)? {
+            let e = e?;
+            let kind = e.file_type()?;
+            let found = if kind.is_dir() {
+                scan(&e.path())?
+            } else {
+                kind.is_file()
+                    && fs::read(e.path())?
+                        .windows(NEEDLE.len())
+                        .any(|w| w == NEEDLE)
+            };
+            if found {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    ["pb_hooks", "pb_migrations"]
+        .iter()
+        .any(|name| match scan(&release.join(name)) {
+            Ok(found) => found,
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        })
 }
 
 /// Scheduled-sleep-off policy (D36): while the host setting
@@ -747,6 +792,42 @@ mod tests {
             one.next_due(at("2026-12-11T04:30:00Z")),
             Some(at("2026-12-12T03:00:00Z"))
         );
+    }
+
+    #[test]
+    fn a_release_that_sets_the_cron_timezone_is_never_planned_in_utc() {
+        let dir = tempfile::tempdir().unwrap();
+        let release = dir.path();
+        fs::create_dir_all(release.join("pb_hooks/lib")).unwrap();
+        fs::write(release.join("pb_hooks/a.pb.js"), "new Timezone('UTC')").unwrap();
+        assert!(
+            !sets_timezone(release),
+            "formatting in a zone is not setting it"
+        );
+        fs::write(
+            release.join("pb_hooks/lib/z.js"),
+            "$app.cron().setTimezone(zone);",
+        )
+        .unwrap();
+        assert!(sets_timezone(release));
+        fs::remove_file(release.join("pb_hooks/lib/z.js")).unwrap();
+        fs::write(release.join("pb_migrations"), "not a directory").unwrap();
+        assert!(sets_timezone(release), "unreadable counts as set");
+
+        let job = [Job {
+            id: "nightly".into(),
+            expression: "0 3 * * *".into(),
+        }];
+        let d = Discovery::from_reports("1", &job, None);
+        assert_eq!(d.clone().pin_timezone(false), d);
+        let pinned = d.pin_timezone(true);
+        assert!(matches!(pinned.status, Status::Fallback(_)));
+        // Either side of both Australian DST changes: no UTC wake is ever planned.
+        for t in ["2026-10-03T15:59:00Z", "2027-04-03T16:00:00Z"] {
+            assert_eq!(pinned.next_due(at(t)), None);
+        }
+        let none = Discovery::from_reports("1", &[], None).pin_timezone(true);
+        assert_eq!(none.status, Status::None, "no jobs, ordinary sleep");
     }
 
     #[test]

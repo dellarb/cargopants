@@ -22,7 +22,7 @@ record it changes in the same commit.
 - [Variables and settings](#variables-and-settings): [D11](#d11--variables-reserved-settings-and-update-failure), [D12](#d12--encryption-key), [D21](#d21--host-settings-not-free-form-host-variables), [D25](#d25--worker-environment-and-private-temp-directory), [D44](#d44--a-worker-is-told-its-own-directories), [D47](#d47--stock-directory-layout-as-seen-by-hooks), [D109](#d109--host-level-application-defaults)
 - [Activation and lifecycle](#activation-and-lifecycle): [D13](#d13--activation-budget-serialisation-idempotence-and-disconnects), [D14](#d14--failure-outcomes), [D15](#d15--first-activation-of-a-disabled-or-empty-app), [D16](#d16--deletion), [D129](#d129--a-failed-deploy-never-disables-the-app-amends-d13-d14-d15), [D130](#d130--unfinished-operations-recover-in-place-and-one-app-never-blocks-startup-extends-d13-d16-d49-d59-d91), [D27](#d27--activation-details), [D30](#d30--lifecycle-durability-mode-changes-restart-eviction-cooldown), [D53](#d53--route-level-start-and-stop-are-transient-runtime-actions), [D54](#d54--no-worker-cap-unless-the-operator-configures-one), [D55](#d55--lifecycle-reasons-name-the-initiator-of-the-transition), [D118](#d118--worker-startup-time-in-the-lifecycle-log-extends-d55), [D124](#d124--a-suggested-worker-cap-amends-d54)
 - [Traffic, storage and resource limits](#traffic-storage-and-resource-limits): [D32](#d32--storage-accounting-allowance-and-the-free-space-floor), [D33](#d33--hard-versus-reactive-limits-and-rlimit_fsize), [D37](#d37--resource-controls-in-ordinary-docker), [D89](#d89--app-traffic-realtime-streams-free-their-request-slots-request-bodies-stream-amends-d23-d30), [D90](#d90--the-largest-app-request-body-is-a-host-setting-amends-d89-d23), [D91](#d91--production-readiness-audit-fixes-amends-d30-d31-d59-d89), [D121](#d121--request-download-and-file-limits-sized-for-real-traffic-amends-d23-d30-d33-d89-d90-d91), [D131](#d131--each-app-is-held-to-256-threads-extends-d33)
-- [Scheduled jobs](#scheduled-jobs): [D36](#d36--scheduled-jobs-kept-awake-by-default-sleep-allowed-by-a-host-setting), [D40](#d40--scheduled-wake-monitor-report-only), [D140](#d140--scheduled-job-discovery-follows-the-current-registrations-workers-read-tzdata-amends-d36)
+- [Scheduled jobs](#scheduled-jobs): [D36](#d36--scheduled-jobs-kept-awake-by-default-sleep-allowed-by-a-host-setting), [D40](#d40--scheduled-wake-monitor-report-only), [D140](#d140--scheduled-job-discovery-follows-the-current-registrations-workers-read-tzdata-amends-d36), [D141](#d141--a-cron-timezone-is-never-slept-through-amends-d36-d140)
 - [Isolation and outbound network](#isolation-and-outbound-network): [D35](#d35--egress-the-agreed-public-only-fallback-toggle), [D38](#d38--capability-matrix), [D39](#d39--egress-broker-readiness-and-post-ready-broker-exit), [D49](#d49--portable-application-isolation), [D52](#d52--devshm-stays-shared-without-landlock-the-bootstrap-rewrite-was-rejected), [D66](#d66--optional-lan-egress-a-per-app-extension-of-the-same-broker), [D68](#d68--penetration-test-remediation-2026-12-13-fixes-sandbox-metadata-limits-and-the-trust-model)
 - [Logs](#logs): [D31](#d31--logs-what-is-retained-and-counted-i14), [D34](#d34--internal-event-types-recorded-only-delivery-is-d41), [D74](#d74--pocketbases-own-log-is-readable-host-only-and-read-only), [D82](#d82--a-native-log-read-runs-as-the-app-never-as-the-gateway-amends-d74), [D120](#d120--the-host-log-extends-d31-d55)
 - [Notifications and mail](#notifications-and-mail): [D41](#d41--notifications-sealed-host-settings-and-bounded-delivery), [D48](#d48--notification-delivery-bounded-retries-and-honest-counters), [D108](#d108--opt-in-managed-mail-relay-extends-d35-d42-d66), [D125](#d125--one-smtp-client-amends-d41-d48), [D134](#d134--a-fixed-list-of-alerts-one-short-message-three-simple-channels-supersedes-d56-d57-d73-amends-d41-d48-d120-d125)
@@ -4126,8 +4126,8 @@ UUID without granting execution. See [production](../reference/production.md#cus
   judges the policy again.
 - **Named timezones.** The Landlock policy grants workers read-only access to
   `/usr/share/zoneinfo` (the image's public tzdata) and nothing else new, for
-  stock and custom binaries alike. PocketBase's cron stays in UTC:
-  `$app.cron().setTimezone()` is still unobservable (D36 bounds).
+  stock and custom binaries alike. A release that moves the cron ticker to
+  another zone is covered by D141.
 - **Limits.** A job registered only by a request is gone after any restart, as
   under stock PocketBase; register needed jobs in `onBootstrap` from stored
   data. A job registered by a timer or goroutine in the instant after the
@@ -4135,3 +4135,25 @@ UUID without granting execution. See [production](../reference/production.md#cus
   microseconds while another is wrapping that same newly added job (the job
   would be re-added until removed again). No catch-up of missed runs, and a
   run cut off by a stop or restart is not replayed by the platform.
+
+### D141 — A cron timezone is never slept through (amends D36, D140)
+
+- **The zone cannot be read.** PocketBase (0.42.3, 0.43.1, 0.43.3) has
+  `$app.cron().setTimezone(new Timezone(name))` and no way to read the zone
+  back, so the platform, which plans wakes in UTC, cannot follow it.
+- **Kept awake instead.** A release whose `pb_hooks` or `pb_migrations`
+  contain the text `setTimezone` is `always-on-fallback`, with the reason,
+  while it has app jobs, under both values of `scheduled_jobs_may_sleep`.
+  PocketBase then runs the jobs in its own zone, daylight saving included.
+  With no app job it is `none` and sleeps as usual. Releases without the text
+  are planned in UTC as before. Schedules an older gateway stored are judged
+  again at startup.
+- **Deliberately coarse.** It is a text search, not parsing: a comment, or
+  `setTimezone` with `UTC`, keeps the app awake too, and an unreadable
+  directory counts as a match. Leave the call out to let a UTC app sleep.
+- **Not detected.** A method name assembled at run time, or code evaluated
+  from data. Use `always-on` for that. `setInterval` on the cron scheduler is
+  not detected either (D36 bounds).
+- **Daylight saving is PocketBase's.** Its ticker matches the local wall
+  clock of each real minute, so a time skipped in spring does not run that
+  day and a time repeated in autumn runs twice. Nothing is replayed.

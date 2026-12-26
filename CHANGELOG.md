@@ -7,8 +7,11 @@ Releases publish the image for linux/amd64 and linux/arm64 to
 README quick start pulls `latest`; the product is in development until the
 first release is tagged.
 
-## V1 candidate (decisions D1–D140)
+## V1 candidate (decisions D1–D141)
 
+- **Cron timezones are no longer slept through (D141).** An app that calls
+  `$app.cron().setTimezone()` is kept awake while it has jobs; before, it could be woken at the UTC
+  time and miss them.
 - **Cron jobs added and removed at runtime (D140).** An app is kept awake only while a runtime job is
   registered, then sleeps again. Removed or changed startup jobs no longer cause a stale wake, and
   named timezones such as `Australia/Perth` load inside the sandbox.

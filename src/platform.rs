@@ -248,6 +248,8 @@ impl ResourceSample {
 #[derive(Default)]
 pub struct CronRuntime {
     pub discovery: Option<crate::cron::Discovery>,
+    /// D141: `(version, release sets the cron timezone)`, searched once per worker start.
+    pub timezone: Option<(String, bool)>,
     /// The due minute of the current or next wake window.
     pub due: Option<time::OffsetDateTime>,
     /// D36: the due minute whose wake window started the live worker (`None` for

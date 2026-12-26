@@ -42,6 +42,7 @@ GROUPS = {"launcher": "test_launcher", "gateway": "test_gateway", "platform": "t
 SHARDS = {
     "phase4-egress": ("test_phase4", ["Egress"]),
     "phase4-scheduled-reconcile": ("test_phase4", ["ScheduledJobs.test_runtime_jobs_follow_the_current_registrations_and_named_zones_load"]),
+    "phase4-scheduled-timezone": ("test_phase4", ["ScheduledJobs.test_a_cron_timezone_is_followed_by_pocketbase_and_never_slept_through"]),
     "phase4-scheduled-default": ("test_phase4", ["ScheduledJobs.test_default_off_known_schedule_stays_awake_and_runs_unscheduled_sleeps"]),
     "phase4-scheduled-monitor": ("test_phase4", ["ScheduledJobs.test_wake_monitor_reports_readiness_lead_and_changes_nothing"]),
     "phase4-scheduled-gated": ("test_phase4", ["ScheduledJobs.test_sleep_allowed_discovery_wake_completion_restart_and_fallback"]),
