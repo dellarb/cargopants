@@ -208,6 +208,13 @@ def rss_kib(pid):
             return int(line.split()[1])
 
 
+def private_kib(pid):
+    """Resident memory that is the process's own (heap, stacks), without its mapped files."""
+    for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+        if line.startswith("RssAnon:"):
+            return int(line.split()[1])
+
+
 def pss_kib(pid):
     """Proportional set size, or None where the kernel/container does not expose smaps_rollup."""
     try:

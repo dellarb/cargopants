@@ -3,13 +3,26 @@
 //! probes the management listener for the production Compose healthcheck.
 
 use anyhow::{Context, Result};
+use axum::serve::Listener;
 use platform_gateway::{config::Config, naming, native_logs, server, startup};
 use std::sync::Arc;
-use tokio::{net::TcpListener, sync::watch};
+use tokio::sync::watch;
 
 fn set_process_title() {
     let name = std::ffi::CString::new(naming::PROCESS_TITLE).expect("no NUL");
     unsafe { libc::prctl(libc::PR_SET_NAME, name.as_ptr() as libc::c_ulong, 0, 0, 0) };
+}
+
+/// Returns the memory of large freed buffers (uploads, backups) to the system. By default glibc
+/// raises these thresholds after the first large buffer, keeps later ones on its heaps and can
+/// hold tens of megabytes while idle. 1 MiB keeps proxied response chunks on the heap: a lower
+/// value costs CPU on large downloads. Workers are separate programs and are not affected.
+fn return_freed_memory() {
+    const THRESHOLD: libc::c_int = 1024 * 1024;
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, THRESHOLD);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, THRESHOLD);
+    }
 }
 
 fn main() -> Result<()> {
@@ -50,6 +63,7 @@ fn main() -> Result<()> {
         None => {}
     }
     set_process_title();
+    return_freed_memory();
     let cfg = Config::from_env()?;
     // Before any listener binds or worker can launch: initialize a fresh
     // empty data directory if needed, then drop root (when started as root)
@@ -77,12 +91,12 @@ async fn serve(cfg: Config) -> Result<()> {
         serves_management: separate.is_none(),
         management_only: false,
     });
-    let main_listener = TcpListener::bind(p.cfg.listen)
+    let main_listener = server::bind(p.cfg.listen)
         .await
         .context("binding the main listener")?;
     let management = match separate {
         Some(addr) => {
-            let l = TcpListener::bind(addr)
+            let l = server::bind(addr)
                 .await
                 .context("binding the management listener")?;
             let app = server::service(server::Dispatch {

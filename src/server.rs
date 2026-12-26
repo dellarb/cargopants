@@ -7,8 +7,10 @@ use axum::{
     extract::{ConnectInfo, Request, State},
     http::{Method, StatusCode, header},
     response::{IntoResponse, Response},
+    serve::{ListenerExt, TapIo},
 };
 use std::{net::SocketAddr, sync::Arc};
+use tokio::net::{TcpListener, TcpStream};
 use tower::ServiceExt;
 
 #[derive(Clone)]
@@ -23,6 +25,21 @@ pub struct Dispatch {
 
 pub fn service(d: Dispatch) -> Router {
     Router::new().fallback(dispatch).with_state(d)
+}
+
+/// Binds a listener whose connections send small writes at once. A relayed response leaves as
+/// separate head and body writes; with Nagle's algorithm the second waits for the client's
+/// delayed ACK, about 40 ms on every request of a kept-alive connection.
+pub async fn bind(addr: SocketAddr) -> std::io::Result<PromptListener> {
+    Ok(TcpListener::bind(addr)
+        .await?
+        .tap_io(send_promptly as fn(&mut TcpStream)))
+}
+pub type PromptListener = TapIo<TcpListener, fn(&mut TcpStream)>;
+
+fn send_promptly(io: &mut TcpStream) {
+    // A socket that refuses the option still serves correctly, only slower.
+    let _ = io.set_nodelay(true);
 }
 
 async fn dispatch(State(d): State<Dispatch>, req: Request) -> Response {
@@ -58,4 +75,20 @@ async fn dispatch(State(d): State<Dispatch>, req: Request) -> Response {
         .into_response();
     }
     proxy::proxy(d.p.clone(), host, peer, req).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::serve::Listener;
+
+    #[tokio::test]
+    async fn accepted_connections_do_not_delay_small_writes() {
+        let mut listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (accepted, _) = listener.accept().await;
+        assert!(accepted.nodelay().unwrap());
+    }
 }

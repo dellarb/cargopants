@@ -321,6 +321,25 @@ class ReleaseFlows(unittest.TestCase):
                 except httpc.IncompleteRead as e:
                     self.assertEqual(e.partial, b"")
 
+    def test_large_uploads_and_backups_do_not_stay_in_gateway_memory(self):
+        with Workdir() as root:
+            gw = self.gateway(root)
+            gw.create_app("notes")
+            files = {f"pb_public/big{i}.bin": os.urandom(8 << 20) for i in range(3)}
+            pinned = json.loads((FIXTURES / "notes-v1" / "manifest.json").read_text())["pocketbase"]
+            for version in ("9.0.1", "9.0.2"):
+                manifest = {"version": version, "pocketbase": pinned}
+                s, _, b = gw.upload("notes", zip_release("basic", files | {"manifest.json": json.dumps(manifest)}))
+                self.assertEqual(s, 201, b)
+                s, _, b = gw.activate("notes", version)
+                self.assertEqual((s, b.get("outcome")), (200, "activated"), b)
+            for _ in range(2):
+                s, _, b = gw.api("POST", "/api/v1/apps/notes/backups", {})
+                self.assertIn(s, (200, 201), b)
+            # The 24 MiB bodies were held in memory; idle, the gateway itself needs under 10 MiB.
+            time.sleep(2)
+            self.assertLess(private_kib(gw.proc.pid), 20 << 10)
+
     def test_interrupted_client_reads_the_outcome_from_get_active(self):
         with Workdir() as root:
             gw = self.gateway(root)

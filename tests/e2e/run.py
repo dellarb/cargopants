@@ -71,6 +71,7 @@ SHARDS = {
         "ReleaseFlows.test_agent_drives_an_app_end_to_end_and_recovers_code",
         "ReleaseFlows.test_activation_under_concurrent_traffic_drains_and_never_replays",
         "ReleaseFlows.test_activation_stops_sse_without_waiting_for_the_drain_deadline",
+        "ReleaseFlows.test_large_uploads_and_backups_do_not_stay_in_gateway_memory",
         "ReleaseFlows.test_gateway_crash_mid_activation_and_restarts_keep_state",
     ]),
     # The backups group's two minute-boundary tests (scheduled archive then
