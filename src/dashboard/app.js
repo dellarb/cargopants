@@ -621,6 +621,7 @@
       if (opts.body) {
         modal.appendChild(opts.body && opts.body.nodeType ? opts.body : el("p", null, String(opts.body)));
       }
+      if (opts.fields) modal.appendChild(opts.fields);
       modal.appendChild(errorSlot);
       var actions = el("div", { class: "modal-actions" }, cancelBtn, confirmBtn);
       modal.appendChild(actions);
@@ -1411,22 +1412,25 @@
 
   /* An agent that may create apps reaches more than one app, so it is asked for first. */
   function openAgentKeyDialog() {
+    var nameInput = textInput({ placeholder: "agent", maxlength: 100 });
     confirmDialog({
       title: "Connect an agent",
       body: "This makes a key that can create apps and look after the ones it creates. It can't touch anything else.",
+      fields: field("Agent name", nameInput, "Names this key under Keys."),
       confirmLabel: "Create key",
-      action: async function () { created = await requestAgentKey(null); },
+      action: async function () { created = await requestAgentKey(null, nameInput.value.trim() || "agent"); },
     }).then(function (done) { if (done) showAgentHandoff(created, null); });
     var created;
+    nameInput.focus();
   }
 
   /* The key an agent needs and no more: Upload and Deploy on one app, or the right to create. */
-  async function requestAgentKey(app) {
+  async function requestAgentKey(app, name) {
     var scope = app
       ? { type: "apps", apps: [{ app: app.id, permissions: { upload_releases: true, deploy: true } }] }
       : { type: "apps", apps: [], app_management: { create_apps: true, unlimited: true } };
     var key = await transport.request("/api/v1/keys", {
-      method: "POST", body: { name: app ? app.id + " agent" : "agent", scope: scope, expires_at: null },
+      method: "POST", body: { name: name || (app ? app.id + " agent" : "agent"), scope: scope, expires_at: null },
     });
     return { token: key.token, scope: scope };
   }

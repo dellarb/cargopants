@@ -356,6 +356,13 @@ async function main() {
     assert.equal(await welcome.locator(".pocket").count(), 3);
     assert.equal(await page.getByLabel("Filter apps").isVisible(), false);
     await page.screenshot({ path: path.join(evidenceDir, "welcome.png") });
+    // Connect an agent asks for the agent's name, which names the key; Cancel makes none.
+    await welcome.getByRole("button", { name: /Connect an agent/ }).click();
+    const agentDialog = page.getByRole("dialog");
+    await agentDialog.getByLabel("Agent name").waitFor();
+    assert.match(await agentDialog.innerText(), /create apps and look after the ones it creates/);
+    await agentDialog.getByRole("button", { name: "Cancel" }).click();
+    assert.equal(await page.locator("dialog").count(), 0, "Cancel closes without making a key");
     await welcome.getByRole("button", { name: /Add my own app/ }).click();
     const form = page.getByRole("dialog");
     await form.getByLabel(/App ID/).fill("notes");
