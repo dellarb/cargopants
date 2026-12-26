@@ -120,6 +120,65 @@ def deploy(gw, app, version="1", **variables):
     assert s == 200, (s, b)
 
 
+# A queue-and-tick app as real ones are written: durable work in pb_data, a minute job that exists
+# only while there is work, re-registered at boot, plus one startup job read from durable settings.
+QUEUE_HOOKS = """
+onBootstrap((e) => {
+    e.next();
+    const q = require(`${__hooks}/q.js`);
+    q.syncBoot();
+    if (q.pending()) q.arm();
+});
+routerAdd("GET", "/api/t/add", (e) => {
+    const q = require(`${__hooks}/q.js`);
+    $os.writeFile(q.flag(), "work", 0o600);
+    q.arm();
+    return e.json(200, {});
+});
+routerAdd("GET", "/api/t/set", (e) => {
+    $os.writeFile($app.dataDir() + "/boot.cron", e.request.url.query().get("x"), 0o600);
+    require(`${__hooks}/q.js`).syncBoot();
+    return e.json(200, {});
+});
+routerAdd("GET", "/api/t/tz", (e) => {
+    const at = (utc, zone) => new DateTime(utc).time().in(new Timezone(zone)).format("15:04");
+    const jan = "2026-01-15 00:00:00.000Z", jul = "2026-07-15 00:00:00.000Z";
+    return e.json(200, [String(new Timezone("Australia/Perth")), at(jan, "Australia/Perth"),
+                        at(jan, "Australia/Sydney"), at(jul, "Australia/Sydney")]);
+});
+"""
+QUEUE_LIB = """
+const flag = () => $app.dataDir() + "/queue.flag";
+function pending() { try { $os.stat(flag()); return true; } catch (_) { return false; } }
+function arm() { cronAdd("queue", "* * * * *", () => require(`${__hooks}/q.js`).drain()); }
+function drain() {
+    console.log("QUEUE start");
+    sleep(5000);
+    $os.remove(flag());
+    cronRemove("queue");
+    console.log("QUEUE done");
+}
+function syncBoot() {
+    let x;
+    try { x = toString($os.readFile($app.dataDir() + "/boot.cron")); } catch (_) { x = $os.getenv("BOOT_CRON"); }
+    if (x && x !== "none") cronAdd("boot", x, () => console.log("BOOT ran"));
+    else cronRemove("boot");
+}
+module.exports = { flag, pending, arm, drain, syncBoot };
+"""
+
+
+def deploy_queue(gw, app, **variables):
+    gw.create_app(app)
+    set_ok(gw, app, **variables)
+    release = zip_release("basic", {"manifest.json": json.dumps({"version": "1", "pocketbase": LATEST}),
+                                    "pb_hooks/queue.pb.js": QUEUE_HOOKS, "pb_hooks/q.js": QUEUE_LIB})
+    s, _, b = gw.upload(app, release)
+    assert s == 201, (s, b)
+    s, _, b = gw.activate(app, "1")
+    assert s == 200, (s, b)
+
+
 def app_identity(gw, app):
     """The app's D49 identity from the platform DB (the `uid` column)."""
     import sqlite3
@@ -739,21 +798,17 @@ class ScheduledJobs(unittest.TestCase):
                 port = gw.app_port("jobs")
                 wait_for(lambda: worker_pid(port) is None, 15, "dormant after the activation's validation start")
 
-                # A job registered at runtime: the app falls back to being kept awake.
-                # Deployed here, before the primary app's wake wait, so the minute
-                # tick that reports the late registration lands inside the job
-                # window the test already spends (wake lead + hold + job). The
-                # assertions on it stay where they belong, after the job; only the
-                # deploy moved, so nothing about what is proven changes.
-                deploy(gw, "dyn", PLATFORM_IDLE_TIMEOUT="1")
-                self.assertEqual(gw.host(host_of("dyn"), path="/api/test/dyn")[0], 200)
-
                 # Durable: a restarted gateway knows the schedule without starting anything.
                 gw.stop()
                 gw.start()
                 res = app_state(gw, "jobs")["resources"]
                 self.assertEqual((res["scheduled_jobs"]["status"], res["next_wake_at"]), ("scheduled", wake_at), res)
                 self.assertIsNone(worker_pid(port), "no worker before the wake window")
+
+                # A job registered at runtime: the app is kept awake while it is registered
+                # (D140). Registered after the restart above, which it would not survive.
+                deploy(gw, "dyn", PLATFORM_IDLE_TIMEOUT="1")
+                self.assertEqual(gw.host(host_of("dyn"), path="/api/test/dyn")[0], 200)
 
                 # The wake: 30 s before the due minute, not earlier.
                 note(self, f"setup_seconds={time.monotonic() - t0:.1f}")
@@ -786,7 +841,7 @@ class ScheduledJobs(unittest.TestCase):
                 self.assertEqual(len(starts), 1, "exactly one run for the due minute")
                 self.assertNotIn("app.cron_wake_failed", events(gw, "jobs"))
 
-                # The runtime registration was reported by the minute tick: kept awake.
+                # The runtime registration was reported: kept awake.
                 res = wait_for(lambda: (lambda r: r if r["scheduled_jobs"]["status"] == "always-on-fallback" else None)(
                     app_state(gw, "dyn")["resources"]), 70, "the fallback")
                 self.assertIn("late", res["scheduled_jobs"]["reason"])
@@ -794,6 +849,96 @@ class ScheduledJobs(unittest.TestCase):
                 dyn_pid = worker_pid(dyn_port)
                 self.assertTrue(dyn_pid, "kept running despite a 1 s idle timeout")
                 assert_stays_up(self, dyn_port, dyn_pid)
+            finally:
+                gw.stop()
+
+    def test_runtime_jobs_follow_the_current_registrations_and_named_zones_load(self):
+        with Workdir() as root:
+            gw = new_gateway(root)
+            try:
+                s, _, b = gw.api("PATCH", "/api/v1/host/settings", {"scheduled_jobs_may_sleep": True})
+                self.assertEqual(s, 200, b)
+
+                def view(app):
+                    r = app_state(gw, app)["resources"]
+                    jobs = r["scheduled_jobs"]
+                    return (jobs["status"], [(j["id"], j["expression"]) for j in jobs["jobs"]], r["next_wake_at"])
+
+                def call(app, path):
+                    s, _, b = gw.host(host_of(app), path=path)
+                    self.assertEqual(s, 200, b)
+                    return b
+
+                def dormant(app, seconds=15):
+                    wait_for(lambda: worker_pid(gw.app_port(app)) is None, seconds, f"{app} asleep")
+
+                def said(app, text):
+                    return sum(text in e["message"] for e in logs(gw, app, source="app", limit=1000))
+
+                def starts(app):
+                    return [e["fields"].get("reason") for e in lifecycle(gw, app, "app.worker_started")]
+
+                # A startup job, then removed by the running app: no wake is left behind.
+                due = due_after(45)
+                expr = f"{due.minute} {due.hour} * * *"
+                deploy_queue(gw, "boot", BOOT_CRON=expr, PLATFORM_IDLE_TIMEOUT="2")
+                wake_at = (due - dt.timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                self.assertEqual(view("boot"), ("scheduled", [("boot", expr)], wake_at))
+                dormant("boot")
+                call("boot", "/api/t/set?x=none")
+                wait_for(lambda: view("boot") == ("none", [], None), 10, "the removed startup job")
+                dormant("boot")
+                after_removal = len(starts("boot"))
+
+                # No jobs: asleep; a request wakes it, and named zones load inside the sandbox.
+                deploy_queue(gw, "work", PLATFORM_IDLE_TIMEOUT="2")
+                dormant("work")
+                self.assertEqual(view("work"), ("none", [], None))
+                self.assertEqual(call("work", "/api/t/tz"), ["Australia/Perth", "08:00", "11:00", "10:00"])
+
+                # A webhook adds a minute job: held awake, run-marked, drained, removed, asleep.
+                call("work", "/api/t/add")
+                wait_for(lambda: view("work")[0] == "always-on-fallback", 10, "the runtime job")
+                self.assertEqual(view("work")[1:], ([("queue", "* * * * *")], None))
+                port = gw.app_port("work")
+                pid = worker_pid(port)
+                assert_stays_up(self, port, pid, 4)
+                wait_for(lambda: said("work", "QUEUE start") == 1, 70, "the first drain")
+                wait_for(lambda: app_state(gw, "work")["resources"]["scheduled_jobs"]["running"] == 1, 4,
+                         "the runtime job's run marker")
+                wait_for(lambda: said("work", "QUEUE done") == 1, 20, "the first drain's end")
+                dormant("work", 10)
+                self.assertEqual(view("work"), ("none", [], None))
+
+                # A new webhook wakes it again; the platform restarts while the job runs. The work is
+                # durable, so the app re-registers at boot, runs it, and then sleeps.
+                call("work", "/api/t/add")
+                wait_for(lambda: said("work", "QUEUE start") == 2, 70, "the second drain")
+                gw.stop()
+                gw.start()
+                wait_for(lambda: said("work", "QUEUE done") == 2, 150, "the interrupted work")
+                self.assertEqual(said("work", "QUEUE start"), 3, "one interrupted run, one complete rerun")
+                dormant("work", 30)
+                self.assertEqual(view("work"), ("none", [], None))
+
+                # The removed startup job's minute has long passed: nothing woke the app for it.
+                self.assertGreater(dt.datetime.now(dt.timezone.utc), due)
+                self.assertEqual(len(starts("boot")), after_removal, starts("boot"))
+                self.assertEqual(said("boot", "BOOT ran"), 0)
+
+                # A changed schedule holds the app (no stale wake); after a restart the boot
+                # registration is the new one, planned as usual.
+                later = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=3))
+                changed = f"0 {later.hour} * * *"
+                call("boot", f"/api/t/set?x={changed.replace(' ', '%20').replace('*', '%2A')}")
+                wait_for(lambda: view("boot")[0] == "always-on-fallback", 10, "the changed job")
+                self.assertEqual(view("boot")[1:], ([("boot", changed)], None))
+                assert_stays_up(self, gw.app_port("boot"), worker_pid(gw.app_port("boot")), 4)
+                gw.stop()
+                gw.start()
+                wait_for(lambda: view("boot")[:2] == ("scheduled", [("boot", changed)]), 20, "rediscovery")
+                dormant("boot", 20)
+                self.assertIsNotNone(view("boot")[2])
             finally:
                 gw.stop()
 

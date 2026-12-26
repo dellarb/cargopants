@@ -1834,13 +1834,17 @@ impl Platform {
                 let may_close = self
                     .schedule_started_worker_may_close(route, time::OffsetDateTime::now_utc())
                     .is_some();
-                if may_close {
-                    self.stop_worker(rt, w, "scheduled").await;
-                } else if rt.last.lock().expect("last activity").elapsed() >= route.idle {
-                    self.stop_worker(rt, w, "idle").await;
-                } else {
-                    *slot = Some(w);
+                let idle = || rt.last.lock().expect("last activity").elapsed() >= route.idle;
+                if (may_close || idle()) && self.cron_still_idle(route, &w).await {
+                    if may_close {
+                        self.stop_worker(rt, w, "scheduled").await;
+                        continue;
+                    } else if idle() {
+                        self.stop_worker(rt, w, "idle").await;
+                        continue;
+                    }
                 }
+                *slot = Some(w);
             }
         }
     }
@@ -1971,7 +1975,7 @@ impl Platform {
         }
     }
 
-    /// D36: read what the worker's hook reported; a fallback stays for the same release.
+    /// D36: read what the worker's hook reported: the jobs it has registered now.
     pub async fn collect_cron(&self, rt: &AppRuntime, version: &str, tmp: &Path) {
         let o = crate::cron::observe(tmp);
         let found = {
@@ -1979,16 +1983,22 @@ impl Platform {
             c.running = o.running;
             c.observed = Some(Instant::now());
             let Some(first) = o.first else { return };
-            let d = crate::cron::Discovery::from_reports(version, &first, o.latest.as_deref());
-            let sticky = c.discovery.as_ref().is_some_and(|old| {
-                old.version == version && matches!(old.status, crate::cron::Status::Fallback(_))
-            });
-            if sticky && !matches!(d.status, crate::cron::Status::Fallback(_)) {
-                return;
-            }
-            d
+            crate::cron::Discovery::from_reports(version, &first, o.latest.as_deref())
         };
         self.record_cron(&rt.id, rt, found).await;
+    }
+
+    /// D36: the last look before an idle stop. A request makes the worker's hook publish the
+    /// jobs registered right now (one added by a timer or goroutine since the last request is
+    /// otherwise unseen for up to a minute); then the policy is judged again.
+    async fn cron_still_idle(&self, route: &AppRoute, w: &Worker) -> bool {
+        let rt = &route.runtime;
+        let url = format!("http://127.0.0.1:{}/api/health", rt.port);
+        // No answer: nothing newer to learn; the stop goes ahead on what was last reported.
+        let _ = timeout(Duration::from_secs(1), self.client.get(&url).send()).await;
+        self.collect_cron(rt, &w.version, &w.tmp).await;
+        !self.cron_protected(route, time::OffsetDateTime::now_utc())
+            && rt.inflight.load(Ordering::Acquire) == 0
     }
 
     /// D36: whether a running worker is protected from eviction right now,
@@ -2081,7 +2091,7 @@ impl Platform {
     /// started for `due`, that window has ended, and nothing it was started for
     /// is still running. `None` for any other worker, which keeps the ordinary
     /// idle timeout. A job registered late makes the app a fallback (`keep_awake`)
-    /// and so also blocks this.
+    /// while it is registered, and so also blocks this.
     pub fn schedule_started_worker_may_close(
         &self,
         route: &AppRoute,

@@ -442,7 +442,7 @@ pub fn capabilities_json(
     let cron_wake = if scheduled_jobs_may_sleep {
         json!({
             "mode": "best-effort",
-            "reason": "PocketBase runs the jobs. Host setting scheduled_jobs_may_sleep on: jobs registered by startup hook code are discovered from the worker, an on-demand app may sleep between runs and is woken 30 s before a job is due (UTC) and kept up while it runs; once the due window has ended (due + 20 s) and no job is running, that worker is stopped without waiting for its idle timeout, while a request in the meantime keeps the ordinary idle timeout. Jobs registered later fall back to keeping the app awake. Discovery happens on each start of a release. A report-only wake monitor records each due minute's readiness outcome in scheduled_jobs.last_wake and logs late/missed dues; it never starts, stops or pins a worker.",
+            "reason": "PocketBase runs the jobs. Host setting scheduled_jobs_may_sleep on: jobs registered by startup hook code are discovered from the worker, an on-demand app may sleep between runs and is woken 30 s before a job is due (UTC) and kept up while it runs; once the due window has ended (due + 20 s) and no job is running, that worker is stopped without waiting for its idle timeout, while a request in the meantime keeps the ordinary idle timeout. A job registered or changed later keeps the app awake while it is registered. Discovery happens on each start of a release. A report-only wake monitor records each due minute's readiness outcome in scheduled_jobs.last_wake and logs late/missed dues; it never starts, stops or pins a worker.",
         })
     } else {
         json!({

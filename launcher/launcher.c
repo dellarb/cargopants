@@ -444,6 +444,8 @@ int main(int argc, char **argv) {
             rule(fd, tmp, FS_RW);
             rule(fd, "/dev/null", READ | WRITE);
             rule(fd, "/dev/urandom", READ);
+            /* Named timezones (Go's time.LoadLocation): the image's public tzdata, read-only. */
+            rule(fd, "/usr/share/zoneinfo", READ | READDIR);
             if (egress) {
                 optional_rule(fd, "/etc/resolv.conf");
                 optional_rule(fd, "/etc/ssl/certs/ca-certificates.crt");

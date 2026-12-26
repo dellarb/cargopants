@@ -7,8 +7,11 @@ Releases publish the image for linux/amd64 and linux/arm64 to
 README quick start pulls `latest`; the product is in development until the
 first release is tagged.
 
-## V1 candidate (decisions D1–D139)
+## V1 candidate (decisions D1–D140)
 
+- **Cron jobs added and removed at runtime (D140).** An app is kept awake only while a runtime job is
+  registered, then sleeps again. Removed or changed startup jobs no longer cause a stale wake, and
+  named timezones such as `Australia/Perth` load inside the sandbox.
 - **A first run with nothing to configure (D139).** `docker compose up` works with no hostname and no
   key: the dashboard is at `http://manage.localhost:8080` and a generated sign-in key is printed once
   in the log. Existing installs keep their hostname and keys.

@@ -24,6 +24,9 @@ routerAdd("GET", "/api/test/fetch", (e) => {
         return e.json(200, { error: String(err) });
     }
 });
+routerAdd("GET", "/api/test/tz", (e) => e.json(200, {
+    perth: new DateTime("2026-01-15 00:00:00.000Z").time().in(new Timezone("Australia/Perth")).format("15:04"),
+}));
 cronAdd("runtime-tick", "0 0 1 1 *", () => {});
 """
 
@@ -199,6 +202,9 @@ class Runtimes(unittest.TestCase):
             self.note(gw, "alpha", "custom")
             # The app switch stops the custom worker at once; stock apps keep running.
             self.assertIn("staging-launch-", self.worker(gw, "alpha")[1])
+            # D140: a custom binary reads named zones under the same Landlock rule.
+            s, _, b = gw.host(f"alpha.{BASE}", path="/api/test/tz")
+            self.assertEqual((s, b), (200, {"perth": "08:00"}))
             stock, _ = self.worker(gw, "beta")
             self.switch(gw, "alpha", False)
             self.assert_stopped(gw, "alpha")

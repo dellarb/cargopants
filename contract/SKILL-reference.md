@@ -515,9 +515,14 @@ needs_attention` means automatic retries stopped, so fix the cause and repeat th
   the earliest, so a nightly job does not hold the app for a full idle
   timeout; if a request reached the app in the meantime, the ordinary idle
   timeout applies to it instead.
-  Jobs registered or changed later (from a request or another job) switch
-  the app to `always-on-fallback`: it is kept awake, as before, with
-  `PLATFORM_MODE` unchanged either way. Schedules the host cannot reliably
+  The listed jobs are the ones registered now: removing one also removes its
+  wake. A job registered or changed later (from a request or another job)
+  shows the app as `always-on-fallback`: it is kept awake while that job is
+  registered, with `PLATFORM_MODE` unchanged either way. A queue app should
+  therefore `cronRemove` its tick when the queue is empty, and re-register any
+  job it still needs in `onBootstrap` from stored data. Named timezones
+  (`new Timezone("Australia/Perth")`) work; cron expressions are UTC.
+  Schedules the host cannot reliably
   detect (unknown discovery, a hook-name collision, a changed cron timezone
   or interval, which it cannot see) are not pinned: use `always-on` for
   those and for critical jobs. A job due while the app cannot start

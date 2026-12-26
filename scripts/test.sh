@@ -498,7 +498,7 @@ run_one() {
 # tests/runner/harness.sh's slow-tier guard asserts this partition equals the
 # minute-aligned tests (a new wall-clock test cannot land in the default run
 # by accident, nor a slow test be promoted out of the tier unnoticed).
-E2E_GROUPS_SLOW=(backups-scheduled phase4-scheduled-gated phase4-scheduled-close backups-restore phase4-scheduled-monitor phase4-scheduled-native-log phase4-scheduled-default)
+E2E_GROUPS_SLOW=(phase4-scheduled-reconcile backups-scheduled phase4-scheduled-gated phase4-scheduled-close backups-restore phase4-scheduled-monitor phase4-scheduled-native-log phase4-scheduled-default)
 E2E_GROUPS_FAST=(backups-restic-recovery phase3-rest backups-restic-identity phase10 gateway-pb2 notifications-delivery phase4-memory platform gateway-rest phase5 phase3-eviction releases-interrupted phase4-egress releases-rest runtimes launcher hostnames mail clientaddress stockcompat backups-rest dashboard notifications-rest)
 E2E_GROUPS_ALL=("${E2E_GROUPS_SLOW[@]}" "${E2E_GROUPS_FAST[@]}")
 

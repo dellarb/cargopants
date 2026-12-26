@@ -261,7 +261,8 @@ pub enum Status {
     None,
     /// Wakes are planned from these jobs.
     Scheduled,
-    /// Jobs were registered after startup (or cannot be evaluated): the app is kept awake.
+    /// A registered job was added or changed after startup (a cold start may not register it)
+    /// or cannot be evaluated: the app is kept awake while that job is registered.
     Fallback(String),
 }
 impl Status {
@@ -307,30 +308,28 @@ pub struct Discovery {
 }
 
 impl Discovery {
-    /// Classify a first report (and an optional later one) for `version`.
+    /// Classify a worker's reports for `version`: `first` is what it had registered at startup,
+    /// `latest` what it has registered now (absent: unchanged). The jobs, and so the planned
+    /// wakes, are always the current ones; a removed or replaced startup job is forgotten.
     pub fn from_reports(version: &str, first: &[Job], latest: Option<&[Job]>) -> Discovery {
-        let jobs: Vec<Job> = first
+        let mut jobs: Vec<Job> = latest
+            .unwrap_or(first)
             .iter()
             .filter(|j| is_app_job(&j.id))
             .cloned()
             .collect();
+        jobs.sort_by(|a, b| a.id.cmp(&b.id));
         let status = if let Some(bad) = jobs
             .iter()
             .find(|j| Schedule::parse(&j.expression).is_none())
         {
             Status::Fallback(format!(
-                "job {:?} has an expression the platform cannot evaluate",
+                "job {:?} has an expression the platform cannot evaluate; the app is kept awake while it is registered",
                 bad.id
             ))
-        } else if let Some(late) = latest.and_then(|l| {
-            l.iter().filter(|j| is_app_job(&j.id)).find(|j| {
-                !jobs
-                    .iter()
-                    .any(|f| f.id == j.id && f.expression == j.expression)
-            })
-        }) {
+        } else if let Some(late) = jobs.iter().find(|j| !first.contains(j)) {
             Status::Fallback(format!(
-                "job {:?} was registered or changed after startup, so a cold start may not register it",
+                "job {:?} was registered or changed after startup, so a cold start may not register it; the app is kept awake while it is registered",
                 late.id
             ))
         } else if jobs.is_empty() {
@@ -725,10 +724,28 @@ mod tests {
             Discovery::from_reports("1.0.0", &first, Some(&changed)).status,
             Status::Fallback(_)
         ));
-        // A removal at runtime is not a new registration.
+        // A removed startup job is forgotten: no status, no wake.
+        let removed = Discovery::from_reports("1.0.0", &first, Some(&first[..2]));
         assert_eq!(
-            Discovery::from_reports("1.0.0", &first, Some(&first[..2])).status,
+            (removed.status.clone(), removed.jobs.len()),
+            (Status::None, 0)
+        );
+        assert_eq!(removed.next_due(at("2026-12-11T04:30:00Z")), None);
+        // A runtime job holds the app only while it is registered.
+        assert_eq!(
+            Discovery::from_reports("1.0.0", &first, Some(&first)).status,
             Status::Scheduled
+        );
+        let drained = Discovery::from_reports("1.0.0", &first[..2], Some(&first[..2]));
+        assert_eq!(drained.status, Status::None);
+        // Of two startup jobs, only the remaining one plans wakes.
+        let mut two = first.clone();
+        two.push(job("hourly", "0 * * * *"));
+        let one = Discovery::from_reports("1.0.0", &two, Some(&first));
+        assert_eq!(one.status, Status::Scheduled);
+        assert_eq!(
+            one.next_due(at("2026-12-11T04:30:00Z")),
+            Some(at("2026-12-12T03:00:00Z"))
         );
     }
 

@@ -4,7 +4,8 @@
 
 // First request a worker serves (the platform's readiness check): every startup registration,
 // including those made in onBootstrap handlers, exists by now. After every request, a changed
-// registration list (a job added from a request) is reported at once, before the app can idle.
+// registration list (a job added, changed or removed) is reported at once; the platform also
+// sends such a request just before it would stop an idle worker.
 routerUse((e) => {
   const cron = require(`${__hooks}/_platform_cron.js`);
   if (!$app.store().has("__platform_cron_reported")) {
@@ -17,7 +18,9 @@ routerUse((e) => {
   }
 });
 
-// While awake: report again each minute so jobs registered elsewhere (e.g. by a job) are noticed.
+// While awake: report again each minute so jobs registered elsewhere (e.g. by a timer) are noticed.
 cronAdd("__platform_cron_report__", "* * * * *", () => {
-  require(`${__hooks}/_platform_cron.js`).report("tick");
+  const cron = require(`${__hooks}/_platform_cron.js`);
+  cron.check();
+  cron.report("tick");
 });

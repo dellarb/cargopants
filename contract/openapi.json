@@ -6570,7 +6570,8 @@
                   "none",
                   "scheduled",
                   "always-on-fallback"
-                ]
+                ],
+                "description": "always-on-fallback: a job registered or changed after startup (or one that cannot be evaluated) is registered now, so the app is kept awake until it is removed or a later start registers it at boot (D140)."
               },
               "reason": {
                 "type": [

@@ -22,7 +22,7 @@ record it changes in the same commit.
 - [Variables and settings](#variables-and-settings): [D11](#d11--variables-reserved-settings-and-update-failure), [D12](#d12--encryption-key), [D21](#d21--host-settings-not-free-form-host-variables), [D25](#d25--worker-environment-and-private-temp-directory), [D44](#d44--a-worker-is-told-its-own-directories), [D47](#d47--stock-directory-layout-as-seen-by-hooks), [D109](#d109--host-level-application-defaults)
 - [Activation and lifecycle](#activation-and-lifecycle): [D13](#d13--activation-budget-serialisation-idempotence-and-disconnects), [D14](#d14--failure-outcomes), [D15](#d15--first-activation-of-a-disabled-or-empty-app), [D16](#d16--deletion), [D129](#d129--a-failed-deploy-never-disables-the-app-amends-d13-d14-d15), [D130](#d130--unfinished-operations-recover-in-place-and-one-app-never-blocks-startup-extends-d13-d16-d49-d59-d91), [D27](#d27--activation-details), [D30](#d30--lifecycle-durability-mode-changes-restart-eviction-cooldown), [D53](#d53--route-level-start-and-stop-are-transient-runtime-actions), [D54](#d54--no-worker-cap-unless-the-operator-configures-one), [D55](#d55--lifecycle-reasons-name-the-initiator-of-the-transition), [D118](#d118--worker-startup-time-in-the-lifecycle-log-extends-d55), [D124](#d124--a-suggested-worker-cap-amends-d54)
 - [Traffic, storage and resource limits](#traffic-storage-and-resource-limits): [D32](#d32--storage-accounting-allowance-and-the-free-space-floor), [D33](#d33--hard-versus-reactive-limits-and-rlimit_fsize), [D37](#d37--resource-controls-in-ordinary-docker), [D89](#d89--app-traffic-realtime-streams-free-their-request-slots-request-bodies-stream-amends-d23-d30), [D90](#d90--the-largest-app-request-body-is-a-host-setting-amends-d89-d23), [D91](#d91--production-readiness-audit-fixes-amends-d30-d31-d59-d89), [D121](#d121--request-download-and-file-limits-sized-for-real-traffic-amends-d23-d30-d33-d89-d90-d91), [D131](#d131--each-app-is-held-to-256-threads-extends-d33)
-- [Scheduled jobs](#scheduled-jobs): [D36](#d36--scheduled-jobs-kept-awake-by-default-sleep-allowed-by-a-host-setting), [D40](#d40--scheduled-wake-monitor-report-only)
+- [Scheduled jobs](#scheduled-jobs): [D36](#d36--scheduled-jobs-kept-awake-by-default-sleep-allowed-by-a-host-setting), [D40](#d40--scheduled-wake-monitor-report-only), [D140](#d140--scheduled-job-discovery-follows-the-current-registrations-workers-read-tzdata-amends-d36)
 - [Isolation and outbound network](#isolation-and-outbound-network): [D35](#d35--egress-the-agreed-public-only-fallback-toggle), [D38](#d38--capability-matrix), [D39](#d39--egress-broker-readiness-and-post-ready-broker-exit), [D49](#d49--portable-application-isolation), [D52](#d52--devshm-stays-shared-without-landlock-the-bootstrap-rewrite-was-rejected), [D66](#d66--optional-lan-egress-a-per-app-extension-of-the-same-broker), [D68](#d68--penetration-test-remediation-2026-12-13-fixes-sandbox-metadata-limits-and-the-trust-model)
 - [Logs](#logs): [D31](#d31--logs-what-is-retained-and-counted-i14), [D34](#d34--internal-event-types-recorded-only-delivery-is-d41), [D74](#d74--pocketbases-own-log-is-readable-host-only-and-read-only), [D82](#d82--a-native-log-read-runs-as-the-app-never-as-the-gateway-amends-d74), [D120](#d120--the-host-log-extends-d31-d55)
 - [Notifications and mail](#notifications-and-mail): [D41](#d41--notifications-sealed-host-settings-and-bounded-delivery), [D48](#d48--notification-delivery-bounded-retries-and-honest-counters), [D108](#d108--opt-in-managed-mail-relay-extends-d35-d42-d66), [D125](#d125--one-smtp-client-amends-d41-d48), [D134](#d134--a-fixed-list-of-alerts-one-short-message-three-simple-channels-supersedes-d56-d57-d73-amends-d41-d48-d120-d125)
@@ -2903,11 +2903,11 @@ Found by the 2026-12-15 audit of `c6a83ae`; each item closes one finding.
   a schedule start — it hands the slot to another app, and a worker past its
   window may still be wanted; only the reconciler closes it, and only with
   no request in flight.
-- **Fallback to always-on (both gate states).** If a later report shows an app job that the
-  first report did not have (registered from a request, another job or a
-  timer), or an expression cannot be evaluated, the app's status becomes
-  `always-on-fallback` for that release: it is kept running and started
-  like always-on, without changing `PLATFORM_MODE`. A new release resets it.
+- **Fallback to always-on (both gate states).** While the worker has an app job that its
+  first report did not have (registered or changed from a request, another job or a
+  timer), or one whose expression cannot be evaluated, the app's status is
+  `always-on-fallback`: it is kept running and started like always-on, without
+  changing `PLATFORM_MODE`. Amended by D140: it ends when that job is removed.
 - **Status:** `resources.scheduled_jobs` (`unknown` | `none` | `scheduled` |
   `always-on-fallback`, reason, jobs, running) and `resources.next_wake_at`.
   The stored mode is never rewritten by discovery. With the setting off, a
@@ -2921,7 +2921,7 @@ Found by the 2026-12-15 audit of `c6a83ae`; each item closes one finding.
   detected — unknown discovery, a hook-name collision, or an unobservable
   timezone/interval change — belong in explicit per-app `always-on`.
   Changed schedules are still detected while the app is awake (a job
-  registered or changed after startup becomes the fallback above).
+  registered or changed after startup holds the app as above).
 - **Missed runs.** A worker started inside the due minute first ticks at the
   next minute. A late start, a failed start or an operator action that leaves
   the worker down at the due boundary can miss a run. Failed starts in the
@@ -4106,3 +4106,32 @@ The version pin still selects supported PocketBase semantics. A custom
 upgrade needs an explicit release. Stock releases remain available to
 enabled apps. Host imports with data stage the exact artifact under a new
 UUID without granting execution. See [production](../reference/production.md#custom-pocketbase-releases).
+
+### D140 — Scheduled-job discovery follows the current registrations; workers read tzdata (amends D36)
+
+- **Current jobs, not startup jobs.** The discovered jobs, the status and the
+  planned wake come from what the worker has registered now. A removed or
+  replaced startup job is forgotten, so it causes no wake.
+- **A runtime job holds the app only while registered.** A job (id and
+  expression) that was not in this worker's first report keeps the app awake,
+  because the platform cannot know a cold start would register it and will not
+  lose it. Removing it releases the app; a later worker that registers it at
+  startup plans wakes for it. Nothing about an earlier worker is sticky. An app
+  that adds or changes a schedule at runtime and keeps it therefore stays awake
+  until its next start (a restart is enough when it registers at boot).
+- **Every app job is run-marked**, including ones added or replaced after
+  startup, so a job that is running keeps its worker.
+- **A last look before an idle stop.** The gateway requests the worker's
+  `/api/health` (1 s limit), which publishes the current registrations, then
+  judges the policy again.
+- **Named timezones.** The Landlock policy grants workers read-only access to
+  `/usr/share/zoneinfo` (the image's public tzdata) and nothing else new, for
+  stock and custom binaries alike. PocketBase's cron stays in UTC:
+  `$app.cron().setTimezone()` is still unobservable (D36 bounds).
+- **Limits.** A job registered only by a request is gone after any restart, as
+  under stock PocketBase; register needed jobs in `onBootstrap` from stored
+  data. A job registered by a timer or goroutine in the instant after the
+  last look can be missed, as can the removal of a job by one request in the
+  microseconds while another is wrapping that same newly added job (the job
+  would be re-added until removed again). No catch-up of missed runs, and a
+  run cut off by a stop or restart is not replayed by the platform.

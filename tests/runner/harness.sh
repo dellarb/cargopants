@@ -291,6 +291,7 @@ check_tier() {
         else if (name ~ /^test_sleep_allowed/) print "phase4-scheduled-gated";
         else if (name ~ /^test_a_native_log/) print "phase4-scheduled-native-log";
         else if (name ~ /^test_a_schedule_started/) print "phase4-scheduled-close";
+        else if (name ~ /^test_runtime_jobs/) print "phase4-scheduled-reconcile";
       }' "$REPO/tests/e2e/test_phase4.py"; \
     awk '/^class LocalBackups/{inc=1} /^class /&&!/^class LocalBackups/{inc=0}
       inc && /    def test_/{name=$0; sub(/^    def /,"",name); sub(/\(.*/,"",name)}
