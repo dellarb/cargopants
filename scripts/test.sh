@@ -209,8 +209,7 @@ if [ -n "${TEST_E2E_JOBS:-}" ]; then
   E2E_JOBS_SOURCE=env
 else
   E2E_JOBS=$test_cpus
-  # Scheduled tests spend most of each minute asleep in isolated containers.
-  if [ "$SUITE" = slow ]; then E2E_JOBS=$((2 * test_cpus)); fi
+  # Extra scheduler workers cannot shorten the real two-drain test.
   mem_jobs=$(detect_mem_jobs)
   [ "$mem_jobs" -lt "$E2E_JOBS" ] && E2E_JOBS=$mem_jobs
   E2E_JOBS_SOURCE=detected

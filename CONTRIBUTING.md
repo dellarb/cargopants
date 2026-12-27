@@ -91,7 +91,7 @@ Each run writes the complete engine output, failures, per-test detail, metadata 
 | Override | Default |
 | --- | --- |
 | `TEST_CPUS`, `TEST_RAM_MB` | Host processors and physical MiB, falling back to one processor and 4096 MiB |
-| `TEST_E2E_JOBS` | CPU count, doubled for sleeping scheduler shards, limited to one slot per 2 GiB |
+| `TEST_E2E_JOBS` | CPU count, limited to one slot per 2 GiB |
 | `TEST_READY_JOBS`, `TEST_UI_JOBS` | CPU count for independent runtime probes and Node test files |
 | `TEST_RUST_BIN_JOBS`, `TEST_RUST_TEST_THREADS` | Half the CPUs for binaries, CPU count divided among binaries for test threads |
 | `TEST_CARGO_JOBS` | One quarter of CPUs for concurrent compilation |
