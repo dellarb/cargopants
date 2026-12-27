@@ -137,8 +137,9 @@ impl std::error::Error for CooldownError {}
 pub struct Lease {
     pub route: Arc<AppRoute>,
     pub generation: usize,
+    pub worker_gone: tokio::sync::watch::Receiver<()>,
     streaming: bool,
-    /// The app's and the gateway's request slots. A stream (SSE) gives both back when it
+    /// The app's and the gateway's request slots. A realtime stream gives both back when it
     /// starts: a long-lived realtime connection must not starve ordinary requests.
     app_request: Option<OwnedSemaphorePermit>,
     global_request: Option<OwnedSemaphorePermit>,
@@ -1088,6 +1089,7 @@ impl Platform {
                 // D36: the readiness check was the worker's first request, so its report exists.
                 self.collect_cron(rt, version, &tmp).await;
                 Ok(Worker {
+                    sockets: tokio::sync::watch::channel(()).0,
                     generation,
                     custom: binary.1,
                     child,
@@ -1676,7 +1678,9 @@ impl Platform {
         let mut slot = rt.worker.lock().await;
         self.ensure_worker(&route, &mut slot, StartReason::Request)
             .await?;
-        let generation = slot.as_ref().context("worker unavailable")?.generation;
+        let worker = slot.as_ref().context("worker unavailable")?;
+        let generation = worker.generation;
+        let worker_gone = worker.sockets.subscribe();
         rt.inflight.fetch_add(1, Ordering::AcqRel);
         rt.ordinary_inflight.fetch_add(1, Ordering::AcqRel);
         rt.touched.store(true, Ordering::Release);
@@ -1684,6 +1688,7 @@ impl Platform {
         Ok(Lease {
             route,
             generation,
+            worker_gone,
             streaming: false,
             app_request: Some(local),
             global_request: Some(global),
@@ -1693,7 +1698,7 @@ impl Platform {
 
     /// After a bodyless GET/HEAD failed to connect: wait for the exact generation to be
     /// reaped, then start a fresh worker. Never kills a healthy or newer generation.
-    pub async fn recover_connect(&self, lease: &Lease) -> Result<()> {
+    pub async fn recover_connect(&self, lease: &mut Lease) -> Result<()> {
         let rt = &lease.route.runtime;
         let mut slot = rt.worker.lock().await;
         if let Some(w) = slot.as_mut()
@@ -1708,7 +1713,11 @@ impl Platform {
             rt.state.store(RT_STOPPED, Ordering::Release);
         }
         self.ensure_worker(&lease.route, &mut slot, StartReason::RequestRecovery)
-            .await
+            .await?;
+        let worker = slot.as_ref().context("worker unavailable")?;
+        lease.generation = worker.generation;
+        lease.worker_gone = worker.sockets.subscribe();
+        Ok(())
     }
 
     /// Always-on starts, idle stops and cleanup of dead or no-longer-routable workers.

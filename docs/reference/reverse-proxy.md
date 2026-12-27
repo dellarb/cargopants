@@ -2,13 +2,35 @@
 
 The gateway serves **plain HTTP** on its normal port (`8080` in the Compose
 file, published to loopback only). Put a TLS-terminating proxy in front of it.
-The proxy must forward the original `Host` header; that is the only
-requirement. The API, the dashboard and app traffic need no proxy-trust or
-forwarding setting; [visitor addresses](#what-each-app-sees-as-its-client-d43)
+Forward the original `Host` header. The API, the dashboard and app traffic
+need no proxy-trust or forwarding setting; [visitor addresses](#what-each-app-sees-as-its-client-d43)
 do, and `compose.yaml` sets it. Set `COOKIE_SECURE=true` (the repository's
 `compose.yaml` does): the dashboard session and native-admin grant cookies are
 plain HTTP by default (D128), and a `Secure` cookie is what an HTTPS browser
 needs.
+
+## WebSockets on app hostnames
+
+Connect to `wss://<app-host>/<app-path>` through the same HTTPS proxy.
+Caddy handles WebSockets automatically. For other proxies, enable WebSocket
+support and forward the HTTP/1.1 GET with `Connection: Upgrade` and
+`Upgrade: websocket`. Keep the original host, query, Origin and credentials.
+Set the edge idle timeout above the app's heartbeat interval.
+
+No extra port or app setting is needed. The app must implement the endpoint,
+check Origin and authenticate clients. The gateway supports version 13 on app
+hosts only (D145). It rejects malformed upgrades and CONNECT with 400, passes
+through app refusals and returns 502 for an invalid switching response.
+PocketBase realtime continues to use server-sent events (SSE).
+
+Opening a socket wakes an on-demand app. **Live streams** counts WebSockets
+and SSE together, up to 128 per app and 512 across the host (fewer with a low
+file limit). At capacity, retry after the 503 response's `Retry-After` delay.
+Open sockets prevent idle sleep. Under worker pressure an on-demand app with
+only streams may be evicted after 60 seconds without other activity.
+Reconnect with backoff after a restart, deployment, rollback or shutdown.
+The gateway forwards close frames and closes both transports on disconnect,
+worker exit or a write blocked for two minutes.
 
 ## Optional separate management listener
 
@@ -181,7 +203,7 @@ that does not match it, and `CONNECT` must be refused (`400`, `421`) or the
 connection closed, never forwarded and never routed by the target's authority.
 
 The gateway answers `400 bad_request` to any request whose target carries a
-scheme or authority, to `CONNECT`, and to `Upgrade`, before it reads `Host`
+scheme or authority, and to `CONNECT` before it reads `Host`
 (D68). That only helps if the proxy forwards the request unchanged, and **stock
 proxies do not**: Caddy (Go's HTTP server) rewrites an absolute-form target into
 an origin-form request whose `Host` is the target's authority, so the gateway
@@ -309,8 +331,8 @@ networks:
 In NPM create a Proxy Host per hostname (or one wildcard host such as
 `*.apps.example.com`): scheme `http`, forward host `platform` (the Compose
 service name), forward port `8080`, a certificate for that name (a wildcard
-certificate needs NPM's DNS challenge), "Websockets Support" **on** (apps use
-SSE/realtime), and no custom `Host` override. If you want the native-admin IP
+certificate needs NPM's DNS challenge), "Websockets Support" **on** for apps
+using WebSockets, and no custom `Host` override. If you want the native-admin IP
 allow-list -- and your apps' own PocketBase -- to see real client addresses,
 set `TRUSTED_PROXIES` in `.env` to the NPM container's address on that network
 (a `/32`, never `/0`): NPM is not the Docker gateway, so the default does not

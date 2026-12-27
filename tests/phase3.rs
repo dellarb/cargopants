@@ -100,6 +100,7 @@ async fn seed_running(h: &Harness, id: &str, mode: &str) -> Arc<AppRuntime> {
 
 fn fake_worker(h: &Harness, rt: &AppRuntime) -> Worker {
     Worker {
+        sockets: tokio::sync::watch::channel(()).0,
         generation: rt.generation.fetch_add(1, Ordering::Relaxed) + 1,
         custom: false,
         started: Instant::now(),
@@ -1586,4 +1587,137 @@ async fn unlimited_apps_refresh_hourly_and_after_changes() {
     rt.sample.lock().unwrap().pending_scan = Some("deploy");
     h.p.sample_resources(12).await;
     assert_eq!(h.p.stored_storage("notes").unwrap().data, initial.data);
+}
+
+#[tokio::test]
+async fn websocket_uses_app_policy_and_stream_slots_until_worker_exit() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+    };
+    async fn head(io: &mut TcpStream) -> String {
+        let mut data = Vec::new();
+        while !data.ends_with(b"\r\n\r\n") {
+            data.push(io.read_u8().await.unwrap());
+        }
+        String::from_utf8(data).unwrap().to_ascii_lowercase()
+    }
+
+    let h = Harness::new().await;
+    let worker = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    h.p.runtime_for("chat", worker.local_addr().unwrap().port());
+    let rt = seed_running(&h, "chat", "on-demand").await;
+    let headers = [
+        ("connection", "keep-alive, UpGrade"),
+        ("upgrade", "WebSocket"),
+        ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
+        ("sec-websocket-version", "13"),
+    ];
+    for (host, path, status) in [
+        (MGMT, "/api/v1/info", StatusCode::BAD_REQUEST),
+        ("other.apps.test", "/", StatusCode::NOT_FOUND),
+        ("chat.apps.test", "/_/", StatusCode::FORBIDDEN),
+    ] {
+        assert_eq!(
+            from_peer(&h.shared, None, host, path, &headers).await.0,
+            status
+        );
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = h.shared.clone();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let grant = platform_gateway::sessions::grant_cookie_name(true);
+    let request = format!(
+        "GET /chat?q=1 HTTP/1.1\r\nHost: chat.apps.test\r\n\
+         Connection: Upgrade\r\nUpgrade: websocket\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
+         Sec-WebSocket-Protocol: chat\r\nOrigin: https://chat.apps.test\r\n\
+         Authorization: Bearer sample\r\nCookie: {grant}=private; user=ok\r\n\
+         X-Forwarded-For: spoofed\r\n\r\n"
+    );
+    let reply = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+                 Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\
+                 Sec-WebSocket-Protocol: chat\r\nSet-Cookie: a=b; Domain=apps.test\r\n\r\n";
+    let host_slots = h.p.streams.available_permits();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for (expected, worker_exit) in [(502, false), (503, false), (101, false), (101, true)] {
+            let full = (expected == 503).then(|| {
+                rt.streams
+                    .clone()
+                    .try_acquire_many_owned(APP_STREAMS as u32)
+                    .unwrap()
+            });
+            let mut client = TcpStream::connect(addr).await.unwrap();
+            client.write_all(request.as_bytes()).await.unwrap();
+            let (mut upstream, _) = worker.accept().await.unwrap();
+            let sent = head(&mut upstream).await;
+            for field in [
+                "get /chat?q=1 ",
+                "host: chat.apps.test",
+                "authorization: bearer sample",
+                "cookie: user=ok",
+                "origin: https://chat.apps.test",
+                "upgrade: websocket",
+                "sec-websocket-protocol: chat",
+            ] {
+                assert!(sent.contains(field), "{sent}");
+            }
+            assert!(!sent.contains("private") && !sent.contains("spoofed"));
+            let mut bytes = if expected == 502 {
+                reply.replace("s3pP", "oops")
+            } else {
+                reply.to_owned()
+            }
+            .into_bytes();
+            bytes.extend_from_slice(b"\x82\x02hi");
+            upstream.write_all(&bytes).await.unwrap();
+            let result = head(&mut client).await;
+            assert!(
+                result.starts_with(&format!("http/1.1 {expected} ")),
+                "{result}"
+            );
+            drop(full);
+            if expected == 503 {
+                assert!(result.contains("retry-after: 5"));
+            }
+            if expected != 101 {
+                assert_eq!(h.p.streams.available_permits(), host_slots);
+                continue;
+            }
+            assert!(result.contains("sec-websocket-protocol: chat"));
+            assert!(result.contains("set-cookie: a=b") && !result.contains("domain="));
+            let mut frame = [0; 4];
+            client.read_exact(&mut frame).await.unwrap();
+            assert_eq!(&frame, b"\x82\x02hi");
+            let ping = b"\x89\x80abcd";
+            client.write_all(ping).await.unwrap();
+            let mut got = [0; 6];
+            upstream.read_exact(&mut got).await.unwrap();
+            assert_eq!(&got, ping);
+            assert_eq!(rt.streams.available_permits(), APP_STREAMS - 1);
+            assert_eq!(rt.requests.available_permits(), APP_REQUESTS);
+            assert_eq!(rt.ordinary_inflight.load(Ordering::Acquire), 0);
+            assert_eq!(rt.inflight.load(Ordering::Acquire), 1);
+            assert_eq!(h.p.streams.available_permits(), host_slots - 1);
+            if worker_exit {
+                rt.worker.lock().await.take();
+                assert_eq!(client.read(&mut frame).await.unwrap(), 0);
+            } else {
+                // A normal close frame is relayed before the peer disconnects.
+                upstream.write_all(b"\x88\x02\x03\xe8").await.unwrap();
+                client.read_exact(&mut frame).await.unwrap();
+                assert_eq!(&frame, b"\x88\x02\x03\xe8");
+                drop(client);
+                assert_eq!(upstream.read(&mut frame).await.unwrap(), 0);
+            }
+            assert_eq!(h.p.streams.available_permits(), host_slots);
+            assert_eq!(rt.inflight.load(Ordering::Acquire), 0);
+            assert_eq!(rt.streams.available_permits(), APP_STREAMS);
+        }
+    })
+    .await
+    .unwrap();
+    server.abort();
 }

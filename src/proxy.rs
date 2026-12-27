@@ -2,6 +2,8 @@
 //! reverse proxy to a worker (ported from the PB2 spike). Nothing here knows any
 //! management path: on an app host every path goes to PocketBase (D19, I1).
 
+pub(crate) mod websocket;
+
 use crate::{error::ApiError, platform::*};
 use axum::{
     body::{Body, HttpBody, to_bytes},
@@ -577,6 +579,11 @@ pub async fn proxy(
         Ok(slots) => slots,
         Err(full) => return capacity(full),
     };
+    let mut req = req;
+    let upgrade = req
+        .headers()
+        .contains_key(header::UPGRADE)
+        .then(|| hyper::upgrade::on(&mut req));
     let (parts, body) = req.into_parts();
     // D43: resolved once, from this request's peer and forwarding chain, and stated to the
     // worker on this request only. Nothing else ever sets the header.
@@ -695,6 +702,9 @@ pub async fn proxy(
             value,
         );
     }
+    if upgrade.is_some() {
+        websocket::set_upgrade(&mut headers);
+    }
     let method = parts.method;
     let retryable = reads_only && buffered.is_empty();
     let exec = route.exec_timeout;
@@ -728,7 +738,7 @@ pub async fn proxy(
         Ok(Err(e)) if retryable && e.is_connect() => {
             // Exactly one retry: bodyless GET/HEAD and a failed connection only. Nothing
             // that might have reached the worker is ever replayed.
-            if p.recover_connect(&lease).await.is_err() {
+            if p.recover_connect(&mut lease).await.is_err() {
                 return err(
                     StatusCode::BAD_GATEWAY,
                     "bad_gateway",
@@ -789,6 +799,17 @@ pub async fn proxy(
     let status = response.status();
     let mut headers = clean_headers(response.headers(), false);
     host_only_cookies(&mut headers);
+    if status == StatusCode::SWITCHING_PROTOCOLS {
+        return websocket::switch(
+            upgrade,
+            &parts.headers,
+            response,
+            headers,
+            lease,
+            &p.streams,
+        )
+        .await;
+    }
     let sse = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())

@@ -483,7 +483,19 @@ class PlatformFlows(unittest.TestCase):
             self.assertEqual(gw.api("PATCH", "/api/v1/host/settings", {"request_body_max_bytes": 128 * 1024 * 1024})[0], 200)
             s, _, b = gw.host(host, "POST", "/api/test/size", body=b"x" * (9 * 1024 * 1024))
             self.assertEqual((s, b["bytes"]), (200, 9 * 1024 * 1024))
-            # No upgrades, no CONNECT or absolute-form requests.
+            # Stock PocketBase can decline an upgrade with an ordinary HTTP response.
+            ws = {"Upgrade": "websocket", "Connection": "keep-alive, Upgrade",
+                  "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="}
+            s, h, b = gw.host(host, path="/api/health", headers=ws)
+            self.assertEqual(s, 200, b)
+            self.assertNotIn("upgrade", {k.lower() for k in h})
+            self.assertEqual(gw.host(f"other.{BASE}", path="/api/health", headers=ws)[0], 404)
+            self.assertEqual(gw.host(gw.mgmt_host, path="/api/v1/info", headers=ws)[0], 400)
+            for changes in ({"Upgrade": "h2c"}, {"Connection": "keep-alive"},
+                            {"Sec-WebSocket-Version": "12"}, {"Sec-WebSocket-Key": "invalid"}):
+                self.assertEqual(gw.host(host, headers=ws | changes)[0], 400)
+            self.assertEqual(gw.host(host, method="POST", headers=ws)[0], 400)
+            # Incomplete upgrades, CONNECT and absolute-form requests stay blocked.
             s, _, b = gw.host(host, path="/api/health", headers={"Upgrade": "websocket", "Connection": "Upgrade"})
             self.assertEqual((s, code(b)), (400, "bad_request"))
             for raw in (f"CONNECT example.com:443 HTTP/1.1\r\nHost: {host}\r\n\r\n",

@@ -142,7 +142,7 @@ prevents two gateways on one data directory.
 ## Residual exposure
 
 - **The TLS edge is inside the trust boundary.** The gateway refuses absolute-form
-  targets, CONNECT and `Upgrade` (I1, D68), but only if the proxy in front passes them
+  targets, CONNECT and unsupported upgrades (I1, D68, D145), but only if the proxy in front passes them
   through, and stock Caddy does not (it turns an absolute-form target into an origin-form
   request routed by the target's authority). A pen test (2026-12-14) found a deployed
   edge that routed an absolute-form target by its `Host`, serving the management API on

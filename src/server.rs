@@ -46,7 +46,6 @@ async fn dispatch(State(d): State<Dispatch>, req: Request) -> Response {
     // Request form first: an absolute-form target names a second authority, so it is refused
     // before any `Host` header is read or routed on, whatever the header says (or omits).
     if req.method() == Method::CONNECT
-        || req.headers().contains_key(header::UPGRADE)
         || req.uri().scheme().is_some()
         || req.uri().authority().is_some()
     {
@@ -63,6 +62,11 @@ async fn dispatch(State(d): State<Dispatch>, req: Request) -> Response {
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
     let is_management = host == d.p.cfg.management_host;
+    if req.headers().contains_key(header::UPGRADE)
+        && (is_management || d.management_only || !proxy::websocket::valid_request(&req))
+    {
+        return ApiError::bad_request("unsupported request form").into_response();
+    }
     if is_management && d.serves_management {
         return d.mgmt.clone().oneshot(req).await.into_response();
     }

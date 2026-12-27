@@ -91,7 +91,8 @@ and before any wake (D29).
 When a cap is configured (D54; unset means no platform limit, so this
 section does not apply) and a wake finds `max_active_workers` taken, the least recently used worker
 that is `on-demand`, `deployed`, `running`, holds no operation lock, has no
-in-flight request or SSE stream and has been quiet for at least 1 s is stopped
+ordinary request and has been quiet for at least 1 s (60 s with open SSE
+or WebSocket streams, D91 and D145) is stopped
 (reason `evicted`) and its slot is reused. Always-on, `disabled`,
 transitioning (`starting`/`stopping`/`maintenance`) and scheduled apps (D36:
 with the host setting off, kept awake for a known schedule or the always-on
@@ -137,7 +138,7 @@ with `409 operation_in_progress`:
 
 | From → to | Effect |
 | --- | --- |
-| any → `disabled` | the PATCH or `POST /disable` (D79) enters `maintenance` (intent `kind: "mode"`), drains ordinary requests (≤ 5 s), stops the worker (SSE closes), leaves `maintenance`; hostname 503 `app_disabled` (D30) |
+| any → `disabled` | the PATCH or `POST /disable` (D79) enters `maintenance` (intent `kind: "mode"`), drains ordinary requests (≤ 5 s), stops the worker (SSE and WebSockets close), leaves `maintenance`; hostname 503 `app_disabled` (D30) |
 | `disabled` → `on-demand` | no start; next request wakes (`POST /enable`, D79) |
 | `disabled` → `always-on` | reconciler starts the worker |
 | `on-demand` ↔ `always-on` | reconciler keeps / idle-stops as usual |
@@ -178,7 +179,7 @@ Failure handling is identical in every row (D14). "Previous" means the
 
 Only `health: ok` qualifies for the same-version no-op. An explicit PUT
 revalidates a selected release with `health: unknown` after recovery.
-During maintenance the drain counts ordinary requests only. SSE streams
+During maintenance the drain counts ordinary requests only. SSE and WebSocket streams
 close when the worker stops. A `504 activation_timeout` ends the caller's
 wait, and any persisted intent remains pollable until the task finishes.
 

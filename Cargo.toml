@@ -14,6 +14,9 @@ path = "src/main.rs"
 [dependencies]
 # HTTP server, management router and streaming reverse proxy (ported from the PB2 spike).
 axum = "0.8"
+hyper = "1"
+hyper-util = { version = "0.1", features = ["tokio"] }
+ring = "0.17"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "signal", "sync", "time", "io-util", "fs"] }
 # Upstream client for the proxy (loopback HTTP, no system proxy) and, since
 # Phase 6, host-level notification delivery over HTTPS (D41).

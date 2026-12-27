@@ -136,6 +136,8 @@ pub const RT_RUNNING: u8 = 2;
 pub const RT_STOPPING: u8 = 3;
 
 pub struct Worker {
+    /// Dropped with this generation, cancelling even blocked WebSocket writes.
+    pub sockets: tokio::sync::watch::Sender<()>,
     pub generation: usize,
     pub child: Child,
     pub started: Instant,

@@ -3452,7 +3452,7 @@ components:
         uptime_seconds: {type: [integer, "null"]}
         last_activity_at: {type: [string, "null"], format: date-time}
         http_inflight: {type: integer}
-        sse_streams: {type: integer}
+        sse_streams: {type: integer, description: "Open realtime streams, including SSE and upgraded WebSockets (D145)."}
         next_wake_at: {type: [string, "null"], format: date-time, description: "When an on-demand app will be woken for its next discovered scheduled job (D36); null while the host setting scheduled_jobs_may_sleep is off (a known-scheduled app is kept awake instead) and whenever nothing is planned."}
         scheduled_jobs:
           type: object

@@ -6596,7 +6596,8 @@
             "type": "integer"
           },
           "sse_streams": {
-            "type": "integer"
+            "type": "integer",
+            "description": "Open realtime streams, including SSE and upgraded WebSockets (D145)."
           },
           "next_wake_at": {
             "type": [

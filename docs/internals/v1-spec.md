@@ -323,9 +323,13 @@ GET    /api/v1/apps/{id}/logs
     of an always-on app until a successful launch, mode change or platform
     restart. Start and ordinary requests can wake it. Jobs may be missed
     during this pause. Unexpected exits still trigger recovery.
-  - Idle shutdown respects in-flight requests and SSE.
+  - Idle shutdown respects in-flight requests, SSE and WebSockets (D145).
+    App hosts support HTTP/1.1 WebSocket upgrades through the same access
+    checks and worker leases as other requests.
   - Under capacity pressure, LRU-evict genuinely idle workers only. Never
-    evict busy, SSE, scheduled-job, always-on or transitioning apps.
+    evict workers with ordinary requests, protected schedules, always-on
+    mode or transitions in progress. Stream-only workers have a 60 s
+    eviction grace period (D91).
   - When no worker is eligible, return 503 (there is no request queue).
   - Keep the tested child lifecycle, parent-death cleanup and
     generation-aware recovery. Never replay ambiguous writes.
@@ -386,7 +390,7 @@ GET    /api/v1/apps/{id}/logs
   versus the due minute, `late`, `missed`, and separately whether a job run
   was observed) in `resources.scheduled_jobs.last_wake` and logs it, without
   starting, stopping, pinning or replaying anything.
-- **Live resources:** RSS, sampled CPU, uptime, last activity, HTTP/SSE
+- **Live resources:** RSS, sampled CPU, uptime, last activity, HTTP and realtime stream
   counts, active release, runtime status, next wake (gated branch only;
   null by default), and storage for data/releases/logs. No history charts.
 - **Resource limits:**

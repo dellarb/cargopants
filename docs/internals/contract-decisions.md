@@ -2274,14 +2274,14 @@ The operation uses these target step budgets.
 | Preflight: release exists, compatible, required variables, superuser provisioned, free space. No state change. | ≤ 1 s |
 | Enter maintenance, persist intent | ≤ 0.5 s |
 | Drain ordinary requests; ends early at zero in-flight | ≤ 5 s |
-| Stop: close SSE streams, SIGTERM, 3 s grace, SIGKILL, reap | ≤ 4 s |
+| Stop: close realtime streams, SIGTERM, 3 s grace, SIGKILL, reap | ≤ 4 s |
 | Start target, wait for `/api/health` | ≤ 20 s |
 | If failed: stop/reap the failed worker | ≤ 4 s |
 | If failed and a previous release exists: start previous | ≤ 20 s |
 | Persist outcome, leave maintenance, respond | ≤ 2 s |
 | **Planned total** | **56.5 s** |
 
-The drain ends as soon as no ordinary requests are in flight. SSE streams
+The drain ends as soon as no ordinary requests are in flight. SSE and WebSockets
 still count for idle shutdown and close when activation stops the worker.
 
 **Disconnects**: activation runs as a detached task that holds the per-app
@@ -2406,11 +2406,11 @@ migrations are never undone.
 
 - Modes and timeouts are `PLATFORM_*` settings in the platform DB and are
   durable by construction; `PLATFORM_EXEC_TIMEOUT` (whole seconds, 1–600,
-  default 30) is the gateway's deadline for an ordinary response, counted from the moment the request body has been sent (D89) until the answer starts, then between chunks (D121). SSE streams are exempt. A timeout does not stop app code (known).
+  default 30) is the gateway's deadline for an ordinary response, counted from the moment the request body has been sent (D89) until the answer starts, then between chunks (D121). SSE and upgraded WebSockets are exempt. A timeout does not stop app code (known).
 - **Mode change to `disabled`** on an app with a running worker uses the
   operation lock, then persists the setting, enters `maintenance` (intent
   `kind: "mode"`), drains ordinary requests for ≤ 5 s (D13), stops the
-  worker (SSE streams close) and leaves maintenance. A crash in between is
+  worker (realtime streams close) and leaves maintenance. A crash in between is
   recovered as `interrupted` with the setting committed (the worker is
   gone). The reconciler never stops a worker while the app's operation lock is
   held. Other mode changes start or stop nothing by themselves.
@@ -2432,8 +2432,8 @@ migrations are never undone.
   `Retry-After`.
 - **Eviction.** A wake that finds the host cap full evicts one worker when
   the app is `on-demand`, `deployed`, `running`, not holding an operation
-  lock, has no in-flight request and no SSE stream, and was last active at
-  least 1 s ago; the least recently used wins. Always-on, disabled,
+  lock, has no ordinary request in flight, and was last active at
+  least 1 s ago (60 s with open streams, D91). The least recently used wins. Always-on, disabled,
   transitioning (starting/stopping/maintenance) and scheduled (D36: a due
   window or a running job with scheduled sleep on, or a known schedule or
   the fallback kept awake with it off) apps are never candidates. Scheduled
@@ -3105,9 +3105,8 @@ what the sandbox can and cannot hide.
 
 **Fixed**
 
-- **Absolute-form targets.** The request form (absolute-form target, CONNECT,
-  `Upgrade`) is checked first, before the `Host` header is parsed, on every
-  listener. Previously a bad, missing or mismatched `Host` on an absolute-form
+- **Absolute-form targets.** Every listener refuses absolute-form targets and
+  CONNECT before parsing `Host`. Upgrade handling follows D145. Previously a bad, missing or mismatched `Host` on an absolute-form
   request answered `bad_host`; every such request is now `400 bad_request`
   regardless of the header, so a second authority can never reach routing.
 - **ZIP comment.** See D7. The reader locates its end record by scanning
@@ -4202,3 +4201,15 @@ UUID without granting execution. See [production](../reference/production.md#cus
   `GET /api/v1/info` reports it to authenticated callers. API timestamps stay UTC.
 - **Change.** Each schedule restarts from now, so moving zones never starts a backup early.
 - **Not used by.** PocketBase app cron jobs, which the app owns and run in UTC.
+
+### D145 — App WebSockets (amends D68, D91 and D121)
+
+The only supported upgrade is an HTTP/1.1 WebSocket GET on an app host.
+The gateway checks the version 13 handshake and the worker's accept value,
+then relays bytes with bounded buffers. The app authenticates the connection,
+checks Origin and negotiates protocols and extensions. Management accepts no
+upgrades. No new permission, listener or app setting is needed.
+
+A successful handshake exchanges request slots for the same app and host
+stream slots as SSE. The existing `sse_streams` field counts both. Worker
+shutdown ends the connection, including when a peer has stopped reading.

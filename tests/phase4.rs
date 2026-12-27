@@ -76,6 +76,7 @@ async fn seed_running_broker(
     h.p.reload_routes().await.unwrap();
     let rt = h.p.existing_runtime(id).unwrap();
     *rt.worker.lock().await = Some(Worker {
+        sockets: tokio::sync::watch::channel(()).0,
         generation: rt.generation.fetch_add(1, Ordering::Relaxed) + 1,
         custom: false,
         started: Instant::now(),

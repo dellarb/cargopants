@@ -528,6 +528,7 @@ async fn a_disconnected_variable_patch_finishes_its_restart() {
     h.p.reload_routes().await.unwrap();
     let rt = h.p.existing_runtime("notes").unwrap();
     *rt.worker.lock().await = Some(platform_gateway::platform::Worker {
+        sockets: tokio::sync::watch::channel(()).0,
         generation: 1,
         custom: false,
         started: std::time::Instant::now(),
