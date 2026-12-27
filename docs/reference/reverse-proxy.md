@@ -194,51 +194,56 @@ only, point the HTTPS proxy at it, and set `TRUSTED_PROXIES=gateway`.
   record and certificate.
 - Unknown hostnames wake nothing and are answered by the gateway.
 
-## The edge must refuse absolute-form requests and CONNECT
+## Reject hostname mismatches and CONNECT at the TLS edge
 
-**Required edge behaviour.** The edge must route a request only by the name it
-terminated TLS for: a request whose target names a different authority than the
-TLS server name (SNI) it arrived on, an absolute-form target (`GET http://host/...`)
-that does not match it, and `CONNECT` must be refused (`400`, `421`) or the
-connection closed, never forwarded and never routed by the target's authority.
+Before forwarding a request, compare its hostname with the TLS server name
+(SNI) on that connection. Reject a different `Host`, HTTP/2 `:authority` or
+hostname in an absolute-form target. A wildcard certificate can cover both
+names, so compare the actual names. Refuse `CONNECT` too. Apply these checks
+to the management site, app sites, wildcard routes and the default TLS site.
 
-The gateway answers `400 bad_request` to any request whose target carries a
-scheme or authority, and to `CONNECT` before it reads `Host`
-(D68). That only helps if the proxy forwards the request unchanged, and **stock
-proxies do not**: Caddy (Go's HTTP server) rewrites an absolute-form target into
-an origin-form request whose `Host` is the target's authority, so the gateway
-never sees the absolute form. Without more, a client that connects with an app
-hostname as SNI but sends `GET https://<mgmt>/api/v1/info` is routed to the
-management site (verified on Caddy 2.11.9; a pen test found the same on a
-deployed edge): the management API is served on an app hostname's connection.
-Authentication and scope still held, but treat the proxy configuration as
-security-relevant. After any change to it run this against the real edge
-(replace `<mgmt>` and `<app-host>`):
+The gateway rejects all absolute-form targets and `CONNECT` before reading
+`Host` (D68). A proxy can turn an absolute URL into a path and replace `Host`
+with the URL's hostname. The gateway then has no way to detect the mismatch.
+An edge may forward a matching absolute URL as a path after validation.
+
+Both shipped Caddy examples enable `strict_sni_host on`. The
+[hostname tests](../../tests/e2e/test_hostnames.py) cover these checks with
+Caddy. For OpenResty and other proxies, verify the deployed configuration
+after each change.
+
+### Check the TLS edge
+
+Set the management hostname and a running app's hostname. Run these checks
+without credentials. Both controls should return `200`. Anonymous discovery
+returns public information only.
 
 ```sh
-# origin-form control: the management API answers 401 without a key
-curl -sS -o /dev/null -w '%{http_code}\n' https://<mgmt>/api/v1/info
-# absolute-form target naming the management host, sent to an app hostname
-printf 'GET https://<mgmt>/api/v1/info HTTP/1.1\r\nHost: <app-host>\r\n\r\n' \
-  | openssl s_client -quiet -connect <app-host>:443 -servername <app-host> 2>/dev/null | head -1
-# CONNECT
-printf 'CONNECT example.com:443 HTTP/1.1\r\nHost: <app-host>\r\n\r\n' \
-  | openssl s_client -quiet -connect <app-host>:443 -servername <app-host> 2>/dev/null | head -1
+mgmt=manage.example.com
+app=notes.example.com
+curl -sS -o /dev/null -w '%{http_code}\n' "https://$mgmt/api/v1/info"
+curl -sS -o /dev/null -w '%{http_code}\n' "https://$app/api/health"
+
+# Keep the app's TLS name for each request.
+check_edge() {
+  printf '%s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' "$1" "$2" |
+    openssl s_client -quiet -connect "$app:443" -servername "$app" |
+    head -n 1
+}
+
+check_edge "GET https://$mgmt/api/v1/info" "$app"
+check_edge "GET /api/v1/info" "$mgmt"
+check_edge "CONNECT example.com:443" "$app"
 ```
 
-Expected: the control prints `401`, and the other two reply `HTTP/1.1 400` or
-`421` (or the connection is closed). Anything else, in particular a `200` or
-`401` from the absolute-form request, means the edge must be fixed.
+Expect `400`, `421` or a connection closed by the edge for each of the three
+requests. A management response, even `401`, means routing failed the check.
+If there is no status line, confirm rejection in the proxy logs. A DNS or
+network failure leaves the result unknown.
 
-For Caddy, use the shipped [Caddyfile](../../examples/Caddyfile). Its
-`servers { strict_sni_host on }` answers a `Host` that differs from the TLS
-server name with `421`, and `CONNECT` too. The end-to-end case in
-`tests/e2e/test_hostnames.py` runs that file and asserts those answers.
-
-For any other proxy (Nginx Proxy Manager, nginx, a cloud load balancer) the
-equivalent is "reject a `Host` or request target that does not match the
-certificate name you served", and the three commands above are the test. That
-behaviour is **not tested here** for those proxies.
+For a wildcard or default site, set `app` to an unused hostname that resolves
+to the same edge and repeat the two `GET` checks. The edge may also reject
+that name during the TLS handshake.
 
 ## Plain stock Caddy
 
@@ -300,7 +305,7 @@ real certificate from Let's Encrypt was **not tested here**.
 ### A service in front that holds the certificate
 
 > **Not tested here.** Check it with the
-> [edge requirement](#the-edge-must-refuse-absolute-form-requests-and-connect) commands above.
+> [TLS edge checks](#check-the-tls-edge) above.
 
 A service such as Cloudflare can hold the certificate for `*.example.com` and pass traffic to the
 server, for example through a tunnel that runs on the server and sends to `http://127.0.0.1:8080`
@@ -313,6 +318,11 @@ your apps and deploys (a deploy can take 65 seconds).
 > **Not tested.** No NPM instance was run against this platform. The steps
 > below follow from the requirement (forward the original `Host`; plain HTTP
 > upstream) and from NPM's documented behaviour; verify them in your setup.
+
+Configure [hostname checks](#reject-hostname-mismatches-and-connect-at-the-tls-edge)
+on every TLS site before exposing the gateway. Preserving `Host` alone cannot
+detect a mismatch with SNI. Run the [TLS edge checks](#check-the-tls-edge)
+after applying the proxy configuration.
 
 To avoid publishing the gateway port at all, put NPM and the gateway on one
 user-defined Docker network and point NPM at the service name:
