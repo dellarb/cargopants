@@ -11,6 +11,12 @@ pb_migrations/    database changes, *.js
 No project yet? Take the [sample](../examples/sample-app/): a page, a hook and a table in three small
 files. The dashboard has it as a ZIP too.
 
+## From the terminal
+
+[Install the CLI](cli.md), then run `cargopants deploy` from your project directory.
+The first run asks for the server, app key and app. Use `cargopants push` to stage code for review.
+Both commands can run an [optional local build](cli.md#optional-local-build).
+
 ## From the dashboard
 
 1. Choose **New app** and name it. The name becomes the address.

@@ -3,7 +3,7 @@
 Start here:
 
 1. [Install](install.md): a server, real names and HTTPS
-2. [Deploy](deploy.md): from the dashboard, an agent or CI
+2. [Deploy](deploy.md): from the [CLI](cli.md), dashboard, an agent or CI
 3. [Back up and upgrade](backup-and-upgrade.md)
 4. [Troubleshooting](troubleshooting.md)
 
