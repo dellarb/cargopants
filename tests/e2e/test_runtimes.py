@@ -4,9 +4,14 @@ gateway restart (an image upgrade keeps the data dir and the pins), a checkpoint
 upgrade that succeeds and one that fails after its migration committed (everything put back),
 archives carrying their runtime across hosts, and the security regressions run against every
 supported runtime."""
+import base64
+import http.client as httpc
 import json
+import os
+import socket
 import sqlite3
 import threading
+import time
 import unittest
 
 from harness import *
@@ -28,7 +33,30 @@ routerAdd("GET", "/api/test/tz", (e) => e.json(200, {
     perth: new DateTime("2026-01-15 00:00:00.000Z").time().in(new Timezone("Australia/Perth")).format("15:04"),
 }));
 cronAdd("runtime-tick", "0 0 1 1 *", () => {});
+routerAdd("GET", "/api/runtime/ping", (e) => e.json(200, { pong: true }));
 """
+
+
+FIRES = """
+cronAdd("runtime-every-minute", "* * * * *", () => {
+    $app.logger().info("runtime-tick-fired");
+    console.log("TICK-CONSOLE");
+});
+"""
+
+
+def version_at_least(version, floor):
+    return tuple(int(x) for x in version.split(".")) >= floor
+
+
+def tick_fired(gw, app):
+    """The every-minute job ran: PocketBase logged it (batched, flushed within a few
+    seconds) or its console output reached the app's retained worker log."""
+    s, _, b = gw.api("GET", f"/api/v1/apps/{app}/pocketbase-logs?limit=200")
+    if s == 200 and any("runtime-tick-fired" in (r.get("message") or "") for r in b.get("items", [])):
+        return True
+    s, _, b = gw.api("GET", f"/api/v1/apps/{app}/logs?limit=200")
+    return s == 200 and any("TICK-CONSOLE" in (r.get("message") or "") for r in b.get("entries", []))
 
 
 def release(pocketbase, version, fixture="notes-v1", extra=None):
@@ -460,15 +488,79 @@ class Runtimes(unittest.TestCase):
                     data = src.read(item.filename)
                     if item.filename == NAMES["BACKUP_METADATA_FILE"]:
                         meta = json.loads(data)
-                        meta["pocketbase"] = "0.40.6"
+                        meta["pocketbase"] = "9.9.9"
                         data = json.dumps(meta).encode()
                     z.writestr(item, data)
             body, media = import_body(out.getvalue(), id="never")
             s, _, b = http(dest.port, "POST", "/api/v1/imports", MGMT_HOST, body, BOOTSTRAP,
                            {"Content-Type": media}, timeout=60)
             self.assertEqual((s, code(b)), (422, "incompatible_runtime"), b)
-            self.assertEqual(b["error"]["details"]["required"], "0.40.6")
+            self.assertEqual(b["error"]["details"]["required"], "9.9.9")
             self.assertEqual(dest.api("GET", "/api/v1/apps/never")[0], 404)
+
+    def test_older_runtimes_keep_the_web_and_job_surface_the_platform_relies_on(self):
+        """D145: on every catalogue runtime, before the 0.43 line as well: normal HTTP, a
+        realtime SSE stream, a cron job listed and firing, and the same pinned binary still
+        serving afterwards. The wider regression set is `test_security_regressions...`."""
+        with Workdir() as root:
+            gw = self.gateway(root)
+            apps = []
+            for version in RUNTIMES:
+                with self.subTest(runtime=version):
+                    app = "web" + version.replace(".", "-")
+                    self.deploy_surface(gw, app, version)
+                    apps.append((app, version))
+            # PocketBase cron expressions have five fields, so the shortest firing job is
+            # every minute; every runtime's job is awaited together, once.
+            pending = {app for app, _ in apps}
+            deadline = time.monotonic() + 70
+            while pending and time.monotonic() < deadline:
+                for app in sorted(pending):
+                    if tick_fired(gw, app):
+                        pending.discard(app)
+                if pending:
+                    time.sleep(1)
+            self.assertEqual(pending, set(), "every runtime's cron job fired")
+            for app, version in apps:
+                with self.subTest(after_cron=version):
+                    self.assertEqual(self.worker(gw, app)[1], str(gw.runtime(version)))
+                    s, _, b = gw.host(f"{app}.{BASE}", path="/api/runtime/ping")
+                    self.assertEqual((s, b), (200, {"pong": True}), b)
+
+    def deploy_surface(self, gw, app, version):
+        """Deploy one release on `version` and check HTTP, SSE and cron discovery on it."""
+        host = f"{app}.{BASE}"
+        s, _, b = gw.api("POST", "/api/v1/apps", {"id": app, "pocketbase": version, "managed_access": False})
+        self.assertEqual((s, b.get("pocketbase")), (201, version), b)
+        manifest = {"version": "1", "pocketbase": version}
+        data = zip_release("notes-v1", {"manifest.json": json.dumps(manifest),
+                                        "pb_hooks/probe.pb.js": PROBE,
+                                        "pb_hooks/fire.pb.js": FIRES})
+        self.assertEqual(gw.upload(app, data)[0], 201)
+        s, _, b = gw.activate(app, "1")
+        self.assertEqual((s, b.get("outcome")), (200, "activated"), b)
+        self.assertEqual(self.worker(gw, app)[1], str(gw.runtime(version)))
+        # Ordinary HTTP through the gateway.
+        s, _, b = gw.host(host, path="/api/health")
+        self.assertEqual((s, b.get("code")), (200, 200), b)
+        s, _, b = gw.host(host, path="/api/runtime/ping")
+        self.assertEqual((s, b), (200, {"pong": True}), b)
+        # The worker's cron list is discoverable on this runtime.
+        s, _, b = gw.api("GET", f"/api/v1/apps/{app}")
+        self.assertEqual(s, 200, b)
+        jobs = [j["id"] for j in b["resources"]["scheduled_jobs"]["jobs"]]
+        self.assertIn("runtime-tick", jobs, (version, jobs))
+        # A realtime (SSE) stream opens and answers the connect event.
+        c = httpc.HTTPConnection("127.0.0.1", gw.port, timeout=15)
+        try:
+            c.request("GET", "/api/realtime", headers={"Host": host, "Accept": "text/event-stream"})
+            r = c.getresponse()
+            self.assertEqual(r.status, 200, (version, r.status))
+            name, event = sse_event(r)
+            self.assertEqual((name, event.get("clientId") != ""), ("PB_CONNECT", True), version)
+        finally:
+            c.close()
+        self.assertEqual(worker_pid(gw.app_port(app)), self.worker(gw, app)[0])
 
     def test_security_regressions_hold_on_every_runtime(self):
         with Workdir() as root:
@@ -493,9 +585,17 @@ class Runtimes(unittest.TestCase):
                     s, _, b = gw.host(host, "POST", "/api/collections/_superusers/auth-with-password",
                                       body={"identity": "admin@example.test", "password": SUPERUSER_PASSWORD})
                     self.assertEqual((s, code(b)), (403, "forbidden"), version)
-                    # A platform key on an app host reaches only PocketBase, which refuses it.
+                    # A platform key on an app host reaches only PocketBase and grants nothing.
+                    # Since 0.42.0 PocketBase answers any unrecognised Authorization header
+                    # with its own 401 (D145); before that it ignored the header, so a public
+                    # list rule simply lists and a protected one still refuses.
                     s, _, b = gw.host(host, path="/api/collections/notes/records", headers={"Authorization": f"Bearer {BOOTSTRAP}"})
-                    self.assertTrue(pocketbase_rejected_auth(s, b), (version, s, b))
+                    if version_at_least(version, (0, 42, 0)):
+                        self.assertTrue(pocketbase_rejected_auth(s, b), (version, s, b))
+                    else:
+                        self.assertEqual((s, isinstance(b, dict) and "error" not in b), (200, True), (version, s, b))
+                    s, _, b = gw.host(host, path="/api/settings", headers={"Authorization": f"Bearer {BOOTSTRAP}"})
+                    self.assertEqual((s, code(b)), (403, "forbidden"), (version, s, b))
                     # The release's JS migration and hooks run on this runtime.
                     s, _, b = gw.host(host, path="/api/notes/info")
                     self.assertEqual((s, b.get("greeting")), (200, f"hi {app}"), b)

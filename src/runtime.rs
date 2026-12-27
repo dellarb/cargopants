@@ -90,8 +90,10 @@ pub fn arch() -> &'static str {
     }
 }
 
-/// Where a release zip is downloaded from, in order: the project's mirror, then the official
-/// location of the same files (D138). `{version}` and `{arch}` are to be filled in.
+/// Where a release zip is downloaded from: the project's mirror, then the official location
+/// of the same files (D138), then — for a release the official host no longer serves (D145)
+/// — its archived GitHub location when the lock names one. `{version}` and `{arch}` are to be
+/// filled in.
 pub fn sources() -> Vec<String> {
     ["mirror", "url"]
         .iter()
@@ -102,6 +104,12 @@ pub fn sources() -> Vec<String> {
                 .to_string()
         })
         .collect()
+}
+
+/// D145: older releases stay on GitHub while the official host serves only the current ones.
+/// The archive location is per version and only ever adds a last fallback.
+pub fn archive(version: &str) -> Option<String> {
+    PINNED["archives"][version].as_str().map(str::to_owned)
 }
 
 /// The cached binary of one supported version, checked before every use. Fails closed: an
@@ -145,6 +153,8 @@ pub async fn ensure_cached(dir: &Path, urls: &[String], version: &str) -> Result
         .with_context(|| format!("no pinned checksum for PocketBase {version} on {}", arch()))?;
     let urls = urls
         .iter()
+        .map(String::as_str)
+        .chain(archive(version).as_deref())
         .map(|u| u.replace("{version}", version).replace("{arch}", arch()))
         .collect();
     fetch(dir.to_owned(), urls, version.to_owned(), digest.to_owned()).await
@@ -301,8 +311,9 @@ mod tests {
         assert!(!v.is_empty());
         assert!(v.windows(2).all(|w| is_upgrade(&w[0], &w[1])));
         assert_eq!(latest(), v.last().unwrap());
-        // D84: 0.42.0 is the oldest line the platform supports.
-        assert!(v.iter().all(|x| order(x).unwrap() >= [0, 42, 0]), "{v:?}");
+        // D145: 0.39.11 is the oldest line the platform supports.
+        assert!(v.iter().all(|x| order(x).unwrap() >= [0, 39, 11]), "{v:?}");
+        assert!(archive("0.39.11").is_some() && archive("0.43.3").is_none());
         // The pin migration's version stays in the catalogue (existing apps run it).
         assert!(is_supported(LEGACY));
     }
@@ -315,7 +326,8 @@ mod tests {
             "v0.43.1",
             " 0.43.1",
             "0.43",
-            "0.40.6",
+            "0.41.1",
+            "0.39.7",
             "../0.43.1",
             "0.43.1/x",
         ] {
@@ -449,6 +461,35 @@ mod tests {
         assert_eq!(s.len(), 2);
         assert!(s[0].starts_with("https://github.com/"), "{s:?}");
         assert!(s[1].starts_with("https://ganigeorgiev.com/"), "{s:?}");
+    }
+
+    /// D145: an older release the official host no longer serves has its archived GitHub
+    /// location as the last fallback, held to the same lock digest like every other location.
+    #[tokio::test]
+    async fn an_archived_version_falls_back_to_its_github_location() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (zip, digest) = release_zip();
+        let archived = "0.39.11";
+        assert!(is_supported(archived) && archive(archived).unwrap().starts_with("https://github.com/"));
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("runtimes").join(arch());
+        let (dead, dead_hits) = serve(404, Vec::new()).await;
+        let (upstream, upstream_hits) = serve(404, Vec::new()).await;
+        let (github, github_hits) = serve(200, zip).await;
+        // The archive URL comes from the lock; the test's servers stand in for the three
+        // locations in order (mirror, official host, archived GitHub).
+        let fetched = fetch(
+            dir.clone(),
+            vec![dead.clone(), upstream.clone(), github],
+            archived.to_string(),
+            digest,
+        )
+        .await;
+        assert_eq!(fetched.unwrap(), dir.join(archived).join("pocketbase"));
+        assert_eq!(
+            (dead_hits.load(SeqCst), upstream_hits.load(SeqCst), github_hits.load(SeqCst)),
+            (1, 1, 1)
+        );
     }
 
     #[test]

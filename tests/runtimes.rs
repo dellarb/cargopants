@@ -4,6 +4,10 @@
 //! runtime binaries do not exist in this harness, so an upgrade can checkpoint, swap and fail
 //! readiness but never start; the container e2e `runtimes` group covers successful upgrades
 //! and two apps on different runtimes with real PocketBase.
+//!
+//! Some tests ask for the newest supported runtime by name, others for a runtime the
+//! catalogue does not carry (so the harness has no cached binary to run). Keep the names
+//! below in step with `pocketbase.lock`.
 
 mod common;
 use axum::http::StatusCode;
@@ -17,6 +21,9 @@ const UPGRADE: &str = "/api/v1/apps/{id}/runtime-upgrade";
 fn oldest() -> &'static str {
     &runtime::supported()[0]
 }
+
+/// A PocketBase version no catalogue may ever carry: the harness has no binary for it.
+const NOT_SUPPORTED: &str = "9.9.9";
 
 fn zip_for(pocketbase: &str, version: &str) -> Vec<u8> {
     release_zip_for(
@@ -219,7 +226,7 @@ async fn the_catalogue_is_published_and_a_new_app_defaults_to_the_newest() {
     );
 
     // Fail closed: only exact catalogue versions, nothing is created otherwise.
-    for bad in ["0.40.6", "v0.43.1", "latest", "", "0.43", "../0.43.1"] {
+    for bad in [NOT_SUPPORTED, "v0.43.1", "latest", "", "0.43", "../0.43.1"] {
         let (s, e) = create(&h, BOOTSTRAP, json!({"id": "nope", "pocketbase": bad})).await;
         assert_eq!(
             (s, e["error"]["code"].as_str()),
@@ -666,7 +673,12 @@ async fn an_image_without_a_pinned_runtime_refuses_to_start_and_changes_nothing(
     h.set_base_domain("example.test").await;
     create(&h, BOOTSTRAP, json!({"id": "alpha"})).await;
     h.p.db
-        .run(|c| c.execute("UPDATE apps SET pocketbase='0.40.6' WHERE id='alpha'", []))
+        .run(|c| {
+            c.execute(
+                &format!("UPDATE apps SET pocketbase='{NOT_SUPPORTED}' WHERE id='alpha'"),
+                [],
+            )
+        })
         .await
         .unwrap();
     let dir = h.close();
@@ -685,7 +697,7 @@ async fn an_image_without_a_pinned_runtime_refuses_to_start_and_changes_nothing(
     .err()
     .expect("refuses to start")
     .to_string();
-    assert!(err.contains("alpha (PocketBase 0.40.6)"), "{err}");
+    assert!(err.contains("alpha (PocketBase 9.9.9)"), "{err}");
     assert!(std::fs::read(&file).unwrap() == before);
     assert!(err.contains("No migrations ran"));
     let c = rusqlite::Connection::open(dir.path().join(platform_gateway::naming::PLATFORM_DB_FILE))
@@ -695,7 +707,7 @@ async fn an_image_without_a_pinned_runtime_refuses_to_start_and_changes_nothing(
             r.get(0)
         })
         .unwrap();
-    assert_eq!(pinned, "0.40.6", "never moved to another runtime");
+    assert_eq!(pinned, NOT_SUPPORTED, "never moved to another runtime");
 }
 
 /// D137: a runtime that is neither cached nor downloadable stops the operation before
