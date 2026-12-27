@@ -1,11 +1,17 @@
 # Changelog
 
-Unreleased candidate. **Nothing here is tagged, published or deployed.**
+The server is an unreleased candidate. **No final server release is tagged, published or deployed.**
 
 Releases publish the image for linux/amd64 and linux/arm64 to
 `ghcr.io/dellarb/cargopants`, with `latest` moving to each stable release. The
 README quick start pulls `latest`; the product is in development until the
 first release is tagged.
+
+## CLI 0.1.0
+
+- Prebuilt `cargopants` client for Linux, macOS and Windows (x64 and ARM64) with checksum-pinned
+  one-line installers, released as `cli-v0.1.0`. It is separate from server releases.
+  See [the command-line guide](docs/cli.md).
 
 ## V1 candidate (decisions D1–D148)
 

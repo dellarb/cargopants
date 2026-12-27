@@ -1,0 +1,133 @@
+name: CLI release
+# Builds the standalone client on native runners, smoke-tests its installer and publishes the
+# assets as release cli-v<version> (cli/Cargo.toml). Started by hand. It publishes no server
+# release, never moves "latest" and refuses to overwrite an existing release.
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Create the release (otherwise build and test only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: x86_64-unknown-linux-musl, asset: cargopants-linux-amd64 }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, asset: cargopants-linux-arm64 }
+          - { runner: macos-15-intel, target: x86_64-apple-darwin, asset: cargopants-macos-amd64 }
+          - { runner: macos-15, target: aarch64-apple-darwin, asset: cargopants-macos-arm64 }
+          - { runner: windows-2025, target: x86_64-pc-windows-msvc, asset: cargopants-windows-amd64.exe }
+          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, asset: cargopants-windows-arm64.exe }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      ASSET: ${{ matrix.asset }}
+      # Windows binaries need no Visual C++ redistributable.
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CC_aarch64_unknown_linux_musl: musl-gcc
+      RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build
+        env:
+          # Windows binaries need no Visual C++ redistributable.
+          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+        run: |
+          # The ARM64 Windows build of the TLS library needs clang.
+          if [ "$RUNNER_OS" = Windows ]; then export PATH="$PATH:/c/Program Files/LLVM/bin"; fi
+          rustup target add "$TARGET"
+          cargo build --release --locked --manifest-path cli/Cargo.toml --target "$TARGET"
+          exe=cargopants
+          if [ "$RUNNER_OS" = Windows ]; then exe=cargopants.exe; fi
+          mkdir dist
+          cp "cli/target/$TARGET/release/$exe" "dist/$ASSET"
+          "dist/$ASSET" --version
+          "dist/$ASSET" --help
+      - name: CLI tests against the release binary
+        if: runner.os != 'Windows'
+        run: CARGOPANTS_BIN="$PWD/dist/$ASSET" python3 cli/test_cli.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+
+  package:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: |
+          chmod +x dist/cargopants-*
+          cargo fetch --locked --manifest-path cli/Cargo.toml
+          scripts/package-cli.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: dist
+
+  smoke:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel, macos-15, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: dist
+      - name: Install with the shell installer
+        if: runner.os != 'Windows'
+        run: |
+          CARGOPANTS_BASE_URL="file://$PWD/dist" CARGOPANTS_INSTALL_DIR="$PWD/bin" sh dist/install.sh
+          bin/cargopants --version
+          bin/cargopants deploy --help
+      - name: Install with the PowerShell installer
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:CARGOPANTS_BASE_URL = ([uri]"$PWD\dist").AbsoluteUri
+          Get-Content -Raw dist\install.ps1 | Invoke-Expression
+          cargopants --version
+          cargopants deploy --help
+
+  publish:
+    needs: smoke
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: dist
+      - run: |
+          version=$(grep -m1 '^version = ' cli/Cargo.toml | cut -d'"' -f2)
+          # Fails if the release already exists.
+          gh release create "cli-v$version" dist/* --target "$GITHUB_SHA" --latest=false \
+            --title "CLI $version" --notes "Standalone command-line client. Install: docs/cli.md."

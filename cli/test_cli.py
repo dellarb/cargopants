@@ -13,7 +13,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-BIN = Path(__file__).resolve().parents[1] / "target/debug/cargopants"
+BIN = Path(os.environ.get("CARGOPANTS_BIN") or Path(__file__).resolve().parents[1] / "target/debug/cargopants")
 APP = "/api/v1/apps/notes"
 
 

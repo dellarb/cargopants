@@ -42,6 +42,31 @@ Open **http://manage.localhost:8080**, paste the key and click **Try the sample*
 
 Ready for real names and HTTPS? See [Install on a server](docs/install.md).
 
+## Deploy from your terminal
+
+Install the command-line client. You need no Rust, Docker or source checkout.
+
+Linux and macOS:
+
+```sh
+curl -fsSL https://github.com/dellarb/cargopants/releases/download/cli-v0.1.0/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://github.com/dellarb/cargopants/releases/download/cli-v0.1.0/install.ps1 | iex
+```
+
+Then, in your PocketBase project folder:
+
+```sh
+cargopants deploy
+```
+
+It asks for your server address and an app key. [Command-line guide](docs/cli.md), including
+installing while the repository is private.
+
 ## What's in the pockets
 
 - **Safe deploys.** Every release is kept. One that won't start is swapped for the last one that did.

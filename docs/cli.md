@@ -1,10 +1,43 @@
 # Deploy from a terminal
 
-Install the standalone client from a checkout with Rust 1.90 or later. Run this at the repository root.
+Install the command-line client. It is one prebuilt binary for x64 and ARM64.
+
+Linux and macOS:
 
 ```sh
-cargo install --locked --path cli
+curl -fsSL https://github.com/dellarb/cargopants/releases/download/cli-v0.1.0/install.sh | sh
 ```
+
+Windows (PowerShell):
+
+```powershell
+irm https://github.com/dellarb/cargopants/releases/download/cli-v0.1.0/install.ps1 | iex
+```
+
+Then run `cargopants deploy` from your project, as below.
+
+The installer checks the download against the SHA-256 pinned for that version. The version in the
+URL is the version you get. It installs for your user, in `~/.local/bin` or
+`%LOCALAPPDATA%\Programs\cargopants`. Set `CARGOPANTS_INSTALL_DIR` to change that.
+On Linux and macOS, run the `export PATH` line it prints if the folder is not already on your `PATH`.
+
+If the URL returns 404 because the repository is private, download the release with an
+authorised [GitHub CLI](https://cli.github.com) and install from that copy.
+
+```sh
+gh release download cli-v0.1.0 -R dellarb/cargopants -D cargopants-cli &&
+CARGOPANTS_BASE_URL="file://$PWD/cargopants-cli" sh cargopants-cli/install.sh
+```
+
+```powershell
+gh release download cli-v0.1.0 -R dellarb/cargopants -D cargopants-cli
+$env:CARGOPANTS_BASE_URL = ([uri]"$PWD\cargopants-cli").AbsoluteUri
+Get-Content -Raw cargopants-cli\install.ps1 | iex
+```
+
+To build from a checkout instead, run `cargo install --locked --path cli` with Rust 1.90 or later.
+
+## Deploy
 
 From a trusted PocketBase project directory, run this to publish your local code.
 
