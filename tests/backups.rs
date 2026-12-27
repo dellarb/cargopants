@@ -2397,6 +2397,16 @@ async fn a_backup_or_restore_that_cannot_record_its_outcome_is_recovered_without
 
 #[tokio::test]
 async fn a_restore_that_cannot_be_rolled_back_keeps_its_data_and_the_other_apps_start() {
+    check_blocked_restore(0o500).await;
+}
+
+#[tokio::test]
+async fn a_restore_that_cannot_inspect_the_previous_data_stays_in_maintenance() {
+    // Without search permission even the metadata lookup fails.
+    check_blocked_restore(0o400).await;
+}
+
+async fn check_blocked_restore(blocked_mode: u32) {
     let h = Harness::new().await;
     let pb_data = deployed(&h, "alpha", "1", "original").await;
     let beta_data = deployed(&h, "beta", "1", "original").await;
@@ -2417,7 +2427,7 @@ async fn a_restore_that_cannot_be_rolled_back_keeps_its_data_and_the_other_apps_
     // Nothing in alpha's directory can be renamed or removed.
     let app_dir = h.p.app_dir("alpha");
     let mode = |m| std::fs::set_permissions(&app_dir, std::fs::Permissions::from_mode(m)).unwrap();
-    mode(0o500);
+    mode(blocked_mode);
     let started = h.p.startup_recovery().await;
     mode(0o700);
     started.unwrap();

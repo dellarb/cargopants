@@ -3648,7 +3648,15 @@ impl Platform {
     pub(crate) async fn recover_restore(&self, id: &str) -> anyhow::Result<()> {
         let app_dir = self.app_dir(id);
         let old = app_dir.join(RESTORE_OLD);
-        if fs::symlink_metadata(&old).is_ok_and(|m| m.is_dir()) {
+        // Only absence means the swap never began or rollback already moved the
+        // original back. On a lookup failure keep the intent and the rollback copy.
+        let moved = match fs::symlink_metadata(&old) {
+            Ok(meta) if meta.is_dir() => true,
+            Ok(_) => anyhow::bail!("restore rollback path is not a directory"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e.into()),
+        };
+        if moved {
             eprintln!("app {id}: an interrupted restore is rolled back to its previous data");
             let dir = app_dir.clone();
             tokio::task::spawn_blocking(move || -> std::io::Result<()> {
