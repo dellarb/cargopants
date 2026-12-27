@@ -498,10 +498,10 @@ class Runtimes(unittest.TestCase):
             self.assertEqual(b["error"]["details"]["required"], "9.9.9")
             self.assertEqual(dest.api("GET", "/api/v1/apps/never")[0], 404)
 
-    def test_older_runtimes_keep_the_web_and_job_surface_the_platform_relies_on(self):
-        """D146: on every catalogue runtime, before the 0.43 line as well: normal HTTP, a
-        realtime SSE stream, a cron job listed and firing, and the same pinned binary still
-        serving afterwards. The wider regression set is `test_security_regressions...`."""
+    def test_every_runtime_keeps_the_web_and_job_surface_the_platform_relies_on(self):
+        """D148: on every supported runtime (0.41.1 through 0.43.3): normal HTTP, a realtime
+        SSE stream, a cron job listed and firing, and the same pinned binary still serving
+        afterwards. The wider regression set is `test_security_regressions...`."""
         with Workdir() as root:
             gw = self.gateway(root)
             apps = []
@@ -586,14 +586,14 @@ class Runtimes(unittest.TestCase):
                                       body={"identity": "admin@example.test", "password": SUPERUSER_PASSWORD})
                     self.assertEqual((s, code(b)), (403, "forbidden"), version)
                     # A platform key on an app host reaches only PocketBase and grants nothing.
-                    # Since 0.42.0 PocketBase answers any unrecognised Authorization header
-                    # with its own 401 (D146); before that it ignored the header, so a public
-                    # list rule simply lists and a protected one still refuses.
+                    # PocketBase 0.42+ answers any unrecognised Authorization header with its
+                    # own 401 (D146); 0.41.1 ignores the header, so a public list rule simply
+                    # lists and a protected one still refuses (D148).
                     s, _, b = gw.host(host, path="/api/collections/notes/records", headers={"Authorization": f"Bearer {BOOTSTRAP}"})
                     if version_at_least(version, (0, 42, 0)):
                         self.assertTrue(pocketbase_rejected_auth(s, b), (version, s, b))
                     else:
-                        self.assertEqual((s, isinstance(b, dict) and "error" not in b), (200, True), (version, s, b))
+                        self.assertEqual((version, s, isinstance(b, dict) and "error" not in b), (version, 200, True), (version, s, b))
                     s, _, b = gw.host(host, path="/api/settings", headers={"Authorization": f"Bearer {BOOTSTRAP}"})
                     self.assertEqual((s, code(b)), (403, "forbidden"), (version, s, b))
                     # The release's JS migration and hooks run on this runtime.

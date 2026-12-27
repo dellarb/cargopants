@@ -4256,3 +4256,52 @@ shutdown ends the connection, including when a peer has stopped reading.
 - **0.41 before 0.42.0.** PocketBase 0.41 ignores an unrecognised `Authorization` header like
   0.39/0.40 (the 0.42.0 middleware in D146 applies from 0.42), so the security regression test
   treats 0.41.1 as a pre-0.42 runtime.
+
+### D148 — PocketBase runtime security floor and an HTTP/1-only worker transport (amends D84, D137, D138, D146, D147)
+
+- **Catalogue.** The supported catalogue is `0.41.1`, `0.42.3`, `0.43.1` and `0.43.3`
+  (`latest()` stays 0.43.3; existing pins of those four are untouched). `0.41.1` is the
+  minimum: its official zips were checksum-verified and mirrored (D147), it ran natively on
+  ARM64 and in the AMD64 e2e, and its remaining advisories are the CPU-only Go 1.27.3
+  `net/http` IDNA finding (GO-2026-7051) shared with 0.42.3 and the x/crypto `openpgp`
+  finding (GO-2026-5932, not imported) — it is not broken, so it is kept.
+- **Withdrawn for older toolchain/dependency advisories.** `0.39.11` (Go 1.26.6, x/net
+  v0.58.0) and `0.40.6` (Go 1.27.3, x/net v0.61.0) were tested and passed on 2026-12-27 but
+  are removed from `pocketbase.lock`: their prebuilt binaries carry GO-2026-6603,
+  6610–6612, 6617, 6860, 6866, 7051 and 7052 (plus x/crypto 6354/6355/5932) that a prebuilt
+  binary cannot be patched for. Their version records keep the dated test evidence and
+  state that they are withdrawn. A host with an app still pinned to a withdrawn version
+  refuses to start and names the app (D84); the operator moves it through an explicit
+  runtime upgrade first. `0.43.2` stays excluded (upstream regression fixed in 0.43.3).
+- **Downloads.** No per-version archive location: the `archives` map is removed from
+  `pocketbase.lock` with its last two users (D146), and `scripts/fetch-pocketbase.sh`
+  and the gateway fall back only from the mirror to the official site (D138), each zip
+  checked against the pinned SHA-256. A version not in the lock is refused before any
+  download is tried, and a stale copy in `build/<arch>/runtimes` is deleted by the fetch
+  script.
+- **Remaining advisories (OSV, 2026-12-27, read from each binary's embedded build info via
+  `go version -m`).** 0.41.1: Go 1.27.3, x/net v0.62.0, x/crypto v0.58.0 — GO-2026-7051
+  (Go `net/http` IDNA CPU on outbound host names), GO-2026-7052 (Go `httputil.ReverseProxy`
+  trailers, not used by PocketBase or the gateway's forward hop), GO-2026-5932 (openpgp,
+  not imported). 0.42.3: Go 1.27.4, x/net v0.62.0, x/crypto v0.59.0 — GO-2026-7051/7052
+  (CPU-only). 0.43.1: Go 1.27.5, x/net v0.63.0, x/crypto v0.60.0 — the Go 1.27.5 stdlib
+  fixes both `net/http` findings; the x/net copy is a PocketBase dependency only. 0.43.3:
+  Go 1.27.5, x/net v0.65.0, x/crypto v0.62.0 — no Go advisory. `imaging` v1.6.2 (TIFF
+  decode, not reachable through the thumbnailer) is shared by all four. The version records
+  carry the details and applicability.
+- **HTTP/1-only worker transport.** The gateway compiles no HTTP/2 (axum without its
+  default `http1`-only superset — explicitly `form,http1,json,matched-path,original-uri,
+  query,tokio,tower-log,tracing`, hyper with `server`+`http1`, reqwest 0.12 without its
+  `http2` feature) and serves both listeners with hyper's HTTP/1 connection builder
+  (`server::serve_http1`): an HTTP/2 preface gets no HTTP/2 answer (`400`) and an h2c
+  upgrade is refused as a malformed upgrade. Every forward hop to a worker is HTTP/1.1.
+  An HTTPS edge that negotiates h2 with clients (stock Caddy) speaks HTTP/2 itself and
+  forwards HTTP/1.1, keeping forwarded client addresses intact. No new architecture,
+  listener, permission or setting; legitimate X-Forwarded-* headers are handled as before
+  (D28, D43).
+- **Tests.** Unit: the catalogue floor, refused withdrawn versions, no archive location,
+  the listener's HTTP/1-only behaviour. Contract: the lock's floor is 0.41.1 and has no
+  `archives`. e2e: all four supported runtimes (web/SSE/cron surface and the security
+  regression set, 0.41.1 taking the pre-0.42 `Authorization` branch), HTTP/1-only through
+  the gateway, through stock Caddy HTTPS for h2 clients, and forwarded addresses through
+  Caddy with an h2 client. `contract/openapi.json` re-rendered.

@@ -1721,3 +1721,46 @@ async fn websocket_uses_app_policy_and_stream_slots_until_worker_exit() {
     .unwrap();
     server.abort();
 }
+
+/// D148: the listener serves HTTP/1 only. An HTTP/2 connection preface gets no HTTP/2
+/// answer, an h2c upgrade request is refused, and an ordinary HTTP/1.1 request is served.
+#[tokio::test]
+async fn the_listener_speaks_http1_only() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+    let h = Harness::new().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = h.shared.clone();
+    let server = tokio::spawn(async move {
+        platform_gateway::server::serve_http1(listener, router)
+            .await
+            .unwrap()
+    });
+    let raw = |bytes: &'static [u8]| async move {
+        let mut io = tokio::net::TcpStream::connect(addr).await.unwrap();
+        io.write_all(bytes).await.unwrap();
+        let mut out = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(3), io.read_to_end(&mut out)).await;
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    // The HTTP/2 connection preface (h2c prior knowledge) is never answered in HTTP/2.
+    let preface = raw(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n").await;
+    assert!(
+        !preface.starts_with("HTTP/2")
+            && (preface.is_empty() || preface.starts_with("HTTP/1.1 400")),
+        "{preface:?}"
+    );
+    // An h2c upgrade request is a malformed upgrade here, refused with 400.
+    let upgrade = raw(b"GET /api/v1/info HTTP/1.1\r\nHost: manage.example.test\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: AAMAAABkAAQAAP__\r\n\r\n").await;
+    assert!(upgrade.starts_with("HTTP/1.1 400"), "{upgrade:?}");
+    // HTTP/1.1 still works on the same listener.
+    let ok =
+        raw(b"GET /api/v1/info HTTP/1.1\r\nHost: manage.example.test\r\nConnection: close\r\n\r\n")
+            .await;
+    assert!(ok.starts_with("HTTP/1.1 200"), "{ok:?}");
+    assert!(!ok.to_ascii_lowercase().contains("upgrade:"));
+    server.abort();
+}

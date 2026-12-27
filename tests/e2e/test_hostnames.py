@@ -425,6 +425,33 @@ class Hostnames(unittest.TestCase):
             self.assertTrue(reply.startswith(("HTTP/1.1 400", "HTTP/1.1 421")) or reply == "", reply[:120])
         reply = tls_raw(HOST, f"GET https://{HOST}:{port}/api/health HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n")
         self.assertTrue(reply.startswith("HTTP/1.1 200"), reply[:120])
+        # D148: the HTTPS edge offers HTTP/2 to clients, and the gateway behind it is HTTP/1
+        # only. Stock Caddy accepts the h2 connection and speaks HTTP/2 itself (its SETTINGS
+        # frame comes back, not an HTTP/1 answer): every forward hop to the gateway and the
+        # worker stays HTTP/1.1.
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        ctx.set_alpn_protocols(["h2", "http/1.1"])
+        with socket.create_connection(("127.0.0.1", port), timeout=15) as raw:
+            with ctx.wrap_socket(raw, server_hostname=HOST) as tls:
+                self.assertEqual(tls.selected_alpn_protocol(), "h2",
+                                 "stock Caddy offers HTTP/2 to HTTPS clients")
+                tls.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+                frames = b""
+                try:
+                    while len(frames) < 9:
+                        chunk = tls.recv(64)
+                        if not chunk:
+                            break
+                        frames += chunk
+                except OSError:
+                    pass
+                self.assertFalse(frames.startswith(b"HTTP/1."), frames[:16])
+                self.assertTrue(frames == b"" or frames[3] == 4, frames[:16])  # a SETTINGS frame
+        # The same app still answers a plain HTTPS request (HTTP/1.1) through the same edge.
+        s, b = tls_get(HOST)
+        self.assertEqual(s, 200, b)
 
     def test_wildcard_caddy_serves_an_app_created_later(self):
         """examples/Caddyfile.wildcard: with a base domain set, the app ID becomes the address and a

@@ -2,14 +2,6 @@
   "url": "https://ganigeorgiev.com/meta/pocketbase/pocketbase/download/v{version}/pocketbase_{version}_linux_{arch}.zip",
   "mirror": "https://github.com/dellarb/cargopants-runtimes/releases/download/v{version}/pocketbase_{version}_linux_{arch}.zip",
   "versions": {
-    "0.39.11": {
-      "amd64": "08b9fcda0d5fd42cb315dc15a36dfa121c993855bd635f01d347c31b4328ec34",
-      "arm64": "8c785618840df7ebba795fdf4eba33a5fed64ac5307ad8023b955b4ebb82048b"
-    },
-    "0.40.6": {
-      "amd64": "0e1f609158ed945f809f8a02ae012aa0427129c66ebb63c1aee76f2c0309373f",
-      "arm64": "d22c66ceb67ca92b7d767f36d826e848a276bcfa3c197ead20bf87c42208984f"
-    },
     "0.41.1": {
       "amd64": "7504ec99a85fe405fc9941b4d94bdea20733b53707c8251b66fd0daa1444347e",
       "arm64": "341a249f97f4ff1ba8dfff81d357eb281cd346fbddae8b6ea43193f0647e036d"
@@ -26,9 +18,5 @@
       "amd64": "9e34bd66faa6fbb972d17964f980a47947c1f1e8175edaecc9ad02845f07f607",
       "arm64": "003b7f6a7046bd6643df71cb9f467e452b64c0a57294ba84f71966e409a7e366"
     }
-  },
-  "archives": {
-    "0.39.11": "https://github.com/pocketbase/pocketbase/releases/download/v{version}/pocketbase_{version}_linux_{arch}.zip",
-    "0.40.6": "https://github.com/pocketbase/pocketbase/releases/download/v{version}/pocketbase_{version}_linux_{arch}.zip"
   }
 }

@@ -163,6 +163,7 @@ def pocketbase_rejected_auth(status, body):
     Since PocketBase 0.42.0 a global middleware answers 401 to any such token on
     every route, in PocketBase's JSON shape (never the gateway's `error` envelope),
     so it proves the request reached the app's PocketBase and nothing of ours.
+    Every supported runtime is 0.42 or newer (D148).
     """
     return (status == 401 and isinstance(body, dict) and "error" not in body
             and body.get("message") == "Missing or invalid authentication.")

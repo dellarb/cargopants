@@ -513,6 +513,107 @@ class PlatformFlows(unittest.TestCase):
             # Everything unknown went nowhere near a worker beyond the one we woke.
             self.assertEqual(len(children(gw.proc.pid)), 1)
 
+    def test_the_worker_transport_is_http1_only(self):
+        """D148: the gateway serves HTTP/1 only and forwards to workers over HTTP/1 only.
+        An HTTP/2 connection preface (the h2c prior-knowledge form any HTTP/2 client sends)
+        is refused on both the app and the management port; the worker is reached with an
+        HTTP/1.1 request and nothing else, and its raw replies parse as HTTP/1."""
+        with Workdir() as root:
+            gw = self.new_gateway(root)
+            gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})
+            gw.create_app("alpha", hostname=f"alpha.{BASE}")
+            gw.stop()
+            seed_release(root / "data", "alpha", "1")
+            gw.start()
+            host = f"alpha.{BASE}"
+            preface = (b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+            for port, name in ((gw.port, host), (gw.port, gw.mgmt_host)):
+                with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+                    sock.sendall(preface)
+                    reply = b""
+                    try:
+                        while True:
+                            chunk = sock.recv(4096)
+                            if not chunk:
+                                break
+                            reply += chunk
+                    except OSError:
+                        pass
+                self.assertFalse(reply.startswith(b"HTTP/2"), (name, reply[:40]))
+                self.assertTrue(reply == b"" or reply.startswith(b"HTTP/1.1 400"), (name, reply[:80]))
+            # The worker still answers HTTP/1 only: a preface forwarded as a request form is refused.
+            s, _, _ = gw.host(host, "GET", "/api/health", headers={"Upgrade": "h2c", "Connection": "Upgrade, HTTP2-Settings",
+                                                                   "HTTP2-Settings": "AAMAAABkAAQAAP__"})
+            self.assertEqual(s, 400, s)
+            s, _, _ = gw.host(host, "GET", "/api/health")
+            self.assertEqual(s, 200)
+            # A raw HTTP/1.1 request to the app host gets a plain HTTP/1.1 response from the
+            # worker, relayed by the gateway; no h2 connection upgrade is offered.
+            with socket.create_connection(("127.0.0.1", gw.port), timeout=10) as sock:
+                sock.sendall(f"GET /api/health HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+                data = b""
+                while chunk := sock.recv(4096):
+                    data += chunk
+            self.assertTrue(data.startswith(b"HTTP/1.1 200"), data[:60])
+            head = data.split(b"\r\n\r\n", 1)[0].lower()
+            self.assertNotIn(b"upgrade", head)
+            self.assertNotIn(b"alt-svc", head)
+
+    def test_an_h2c_upgrade_is_refused_and_nothing_http2_is_offered(self):
+        """D148: the gateway serves HTTP/1 only over plain HTTP, as it does behind the HTTPS
+        edge (test_hostnames and test_client_address check the stock Caddy case). An h2c
+        upgrade request is malformed WebSocket and refused; an HTTP/2 preface gets no
+        HTTP/2 answer; an ordinary HTTP/1.1 response carries no upgrade or ALPN."""
+        with Workdir() as root:
+            gw = self.new_gateway(root)
+            gw.create_app("h2c", hostname=f"h2c.{BASE}")
+            gw.stop()
+            seed_release(root / "data", "h2c", "1")
+            gw.start()
+            host = f"h2c.{BASE}"
+            # The gateway is served to the proxy over HTTP/1 only and compiles no HTTP/2:
+            # it never answers 101 Switching Protocols to an h2c upgrade, and never 505
+            # (HTTP Version Not Supported) or an HTTP/2 frame. A well-formed h2c upgrade
+            # reaches the app as an ordinary HTTP/1.1 request (Upgrade is stripped); a
+            # malformed WebSocket+h2c attempt is refused with 400.
+            # An h2c upgrade is never switched: no 101 and no Upgrade header come back. A
+            # plain h2c offer (Upgrade: h2c) is not a WebSocket handshake and is refused with
+            # 400 (before and after D148, D68); a valid WebSocket GET that also offers h2c is
+            # the HTTP/1.1 WebSocket path (D145, test_gateway), never h2c.
+            s, hd, b = gw.host(host, "GET", "/api/health", headers={
+                "Connection": "Upgrade, HTTP2-Settings", "Upgrade": "h2c",
+                "HTTP2-Settings": "AAMAAABkAAQAAP__"})
+            self.assertEqual((s, code(b)), (400, "bad_request"), (s, b))
+            self.assertNotIn("upgrade", {k.lower() for k in hd})
+            s, hd, b = gw.host(host, "GET", "/api/health", headers={
+                "Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Version": "13",
+                "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", "HTTP2-Settings": "AAMAAABkAAQAAP__"})
+            # Without a worker accepting the upgrade PocketBase answers the GET as HTTP/1.
+            self.assertEqual((s, b.get("code")), (200, 200), (s, b))
+            self.assertNotIn("upgrade", {k.lower() for k in hd})
+            with socket.create_connection(("127.0.0.1", gw.port), timeout=10) as sock:
+                sock.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+                reply = b""
+                try:
+                    while True:
+                        chunk = sock.recv(4096)
+                        if not chunk:
+                            break
+                        reply += chunk
+                except OSError:
+                    pass
+            self.assertFalse(reply.startswith(b"HTTP/2"), reply[:40])
+            self.assertTrue(reply == b"" or reply.startswith(b"HTTP/1.1 400"), reply[:80])
+            with socket.create_connection(("127.0.0.1", gw.port), timeout=10) as sock:
+                sock.sendall(f"GET /api/health HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+                data = b""
+                while chunk := sock.recv(4096):
+                    data += chunk
+            self.assertTrue(data.startswith(b"HTTP/1.1 200"), data[:60])
+            head = data.split(b"\r\n\r\n", 1)[0].lower()
+            self.assertNotIn(b"upgrade", head)
+            self.assertNotIn(b"alt-svc", head)
+
     def test_clean_shutdown_reaps_workers(self):
         with Workdir() as root:
             gw = Gateway(root / "data")

@@ -35,15 +35,22 @@ enforces this too.
 | --- | --- | --- |
 | 0.43.3 | Supported, newest default (amd64 validated; dependency-clean) | [0.43.3](0.43.3.md) |
 | 0.43.2 | Validated, not shipped: upstream regression fixed in 0.43.3 | [0.43.2](0.43.2.md) |
-| 0.43.1 | Supported (amd64 validated, legacy pin) | [0.43.1](0.43.1.md) |
-| 0.42.3 | Supported (amd64 validated) | [0.42.3](0.42.3.md) |
-| 0.41.1 | Supported (amd64 validated; older-line dependency findings recorded) | [0.41.1](0.41.1.md) |
-| 0.40.6 | Supported (amd64 validated; older-line dependency findings recorded) | [0.40.6](0.40.6.md) |
-| 0.39.11 | Supported (amd64 validated; 0.39.7 #7762 panic fix; older-line dependency findings recorded) | [0.39.11](0.39.11.md) |
+| 0.43.1 | Supported (amd64 validated, legacy pin; Go 1.27.5) | [0.43.1](0.43.1.md) |
+| 0.42.3 | Supported (amd64 validated; Go 1.27.4, two CPU-only advisories) | [0.42.3](0.42.3.md) |
+| 0.41.1 | Supported, **minimum** of the security floor (amd64 validated; Go 1.27.3, CPU-only advisories) | [0.41.1](0.41.1.md) |
+| 0.40.6 | Withdrawn (D148): tested, not shipped — Go 1.27.3 and x/net v0.61.0 advisories | [0.40.6](0.40.6.md) |
+| 0.39.11 | Withdrawn (D148): tested, not shipped — Go 1.26.6 and x/net v0.58.0 advisories | [0.39.11](0.39.11.md) |
 
-Older lines (0.39.11, 0.40.6, 0.41.1) exist for apps that cannot move to the current line yet.
-They carry older Go toolchain and `golang.org/x/net` versions with published advisories
-(see each record); no new app is created on them unless the app's pin asks for one, and a
-new app's default stays 0.43.3. Older releases are fetched from their archived GitHub
-location when the mirror and the official host do not serve them (D146). 0.41.1 has no such
-location (GitHub serves no v0.41.x release) and is served by the mirror (D147).
+The catalogue is the security floor (D148): **0.41.1** as the minimum, then 0.42.3, 0.43.1
+and 0.43.3 (the default for new apps). 0.39.11 and 0.40.6 were tested and passed on
+2026-12-27 but are withdrawn: their prebuilt binaries are on older Go toolchains and
+`golang.org/x/net` versions with published advisories that no prebuilt binary can be
+patched for. Their records keep the dated evidence. A gateway refuses to start while an app
+is still pinned to a withdrawn version and names the app (D84); move it to a supported
+runtime with an explicit runtime upgrade first.
+
+Every supported release is served by the public mirror
+(`github.com/dellarb/cargopants-runtimes`, D138), and the official host is the fallback.
+There is no per-version archive location in the lock (the D146 one was removed with its
+last users, D148): GitHub has no v0.41.x release and the newer lines are served by the
+official host and the mirror.

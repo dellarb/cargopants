@@ -13,8 +13,10 @@ path = "src/main.rs"
 
 [dependencies]
 # HTTP server, management router and streaming reverse proxy (ported from the PB2 spike).
-axum = "0.8"
-hyper = "1"
+# D148: no HTTP/2 in the gateway — axum's default features include only http1, and hyper
+# gets the server and http1 features for `server::serve_http1`.
+axum = { version = "0.8", default-features = false, features = ["form", "http1", "json", "matched-path", "original-uri", "query", "tokio", "tower-log", "tracing"] }
+hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 ring = "0.17"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "signal", "sync", "time", "io-util", "fs"] }

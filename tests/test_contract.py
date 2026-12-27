@@ -88,9 +88,10 @@ class RealFilesPass(unittest.TestCase):
         newest = max(lock["versions"], key=lambda v: tuple(int(p) for p in v.split(".")))
         self.assertEqual(manifest["pocketbase"], newest)
         for version, digests in lock["versions"].items():
-            # D146: the catalogue may cover older lines too, but every entry is an exact
-            # release with both architecture digests; the default stays the newest.
-            self.assertGreaterEqual(tuple(int(p) for p in version.split(".")), (0, 39, 0), version)
+            # D148: the catalogue is the security floor 0.41.1 and the current line; every
+            # entry is an exact release with both architecture digests, the default is newest.
+            self.assertGreaterEqual(tuple(int(p) for p in version.split(".")), (0, 41, 1), version)
+            self.assertNotIn("archives", lock)
             self.assertEqual(set(digests), {"amd64", "arm64"}, version)
             for digest in digests.values():
                 self.assertRegex(digest, r"^[0-9a-f]{64}$")

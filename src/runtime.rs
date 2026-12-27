@@ -90,10 +90,8 @@ pub fn arch() -> &'static str {
     }
 }
 
-/// Where a release zip is downloaded from: the project's mirror, then the official location
-/// of the same files (D138), then — for a release the official host no longer serves (D146)
-/// — its archived GitHub location when the lock names one. `{version}` and `{arch}` are to be
-/// filled in.
+/// Where a release zip is downloaded from, in order: the project's mirror, then the official
+/// location of the same files (D138). `{version}` and `{arch}` are to be filled in.
 pub fn sources() -> Vec<String> {
     ["mirror", "url"]
         .iter()
@@ -104,12 +102,6 @@ pub fn sources() -> Vec<String> {
                 .to_string()
         })
         .collect()
-}
-
-/// D146: older releases stay on GitHub while the official host serves only the current ones.
-/// The archive location is per version and only ever adds a last fallback.
-pub fn archive(version: &str) -> Option<String> {
-    PINNED["archives"][version].as_str().map(str::to_owned)
 }
 
 /// The cached binary of one supported version, checked before every use. Fails closed: an
@@ -154,7 +146,6 @@ pub async fn ensure_cached(dir: &Path, urls: &[String], version: &str) -> Result
     let urls = urls
         .iter()
         .map(String::as_str)
-        .chain(archive(version).as_deref())
         .map(|u| u.replace("{version}", version).replace("{arch}", arch()))
         .collect();
     fetch(dir.to_owned(), urls, version.to_owned(), digest.to_owned()).await
@@ -311,9 +302,21 @@ mod tests {
         assert!(!v.is_empty());
         assert!(v.windows(2).all(|w| is_upgrade(&w[0], &w[1])));
         assert_eq!(latest(), v.last().unwrap());
-        // D146: 0.39.11 is the oldest line the platform supports.
-        assert!(v.iter().all(|x| order(x).unwrap() >= [0, 39, 11]), "{v:?}");
-        assert!(archive("0.39.11").is_some() && archive("0.43.3").is_none());
+        // D148: 0.41.1 is the oldest runtime the security floor supports; 0.42.3, 0.43.1 and
+        // 0.43.3 stay, and the lines withdrawn for older toolchain findings are not offered.
+        assert!(v.iter().all(|x| order(x).unwrap() >= [0, 41, 1]), "{v:?}");
+        for gone in ["0.39.11", "0.40.6", "0.43.2"] {
+            assert!(!is_supported(gone), "{gone}");
+        }
+        // Each listed release has both architecture pins and nothing else in the lock.
+        assert!(
+            PINNED.get("archives").is_none(),
+            "no archived fallback location"
+        );
+        for x in v {
+            assert!(PINNED["versions"][x]["amd64"].is_string(), "{x}");
+            assert!(PINNED["versions"][x]["arm64"].is_string(), "{x}");
+        }
         // The pin migration's version stays in the catalogue (existing apps run it).
         assert!(is_supported(LEGACY));
     }
@@ -463,42 +466,45 @@ mod tests {
         assert!(s[1].starts_with("https://ganigeorgiev.com/"), "{s:?}");
     }
 
-    /// D146: an older release the official host no longer serves has its archived GitHub
-    /// location as the last fallback, held to the same lock digest like every other location.
+    /// D148: a version withdrawn from the catalogue is refused before any download is tried.
     #[tokio::test]
-    async fn an_archived_version_falls_back_to_its_github_location() {
-        use std::sync::atomic::Ordering::SeqCst;
-        let (zip, digest) = release_zip();
-        let archived = "0.39.11";
-        assert!(
-            is_supported(archived)
-                && archive(archived)
-                    .unwrap()
-                    .starts_with("https://github.com/")
-        );
+    async fn a_withdrawn_version_is_refused_before_any_download() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("runtimes").join(arch());
-        let (dead, dead_hits) = serve(404, Vec::new()).await;
-        let (upstream, upstream_hits) = serve(404, Vec::new()).await;
-        let (github, github_hits) = serve(200, zip).await;
-        // The archive URL comes from the lock; the test's servers stand in for the three
-        // locations in order (mirror, official host, archived GitHub).
-        let fetched = fetch(
-            dir.clone(),
-            vec![dead.clone(), upstream.clone(), github],
-            archived.to_string(),
-            digest,
-        )
-        .await;
-        assert_eq!(fetched.unwrap(), dir.join(archived).join("pocketbase"));
+        let (zip, _) = release_zip();
+        let (url, hits) = serve(200, zip).await;
+        for gone in ["0.39.11", "0.40.6", "0.43.2"] {
+            assert!(!is_supported(gone), "{gone}");
+            let e = ensure_cached(&dir, std::slice::from_ref(&url), gone)
+                .await
+                .unwrap_err();
+            assert!(
+                format!("{e:#}").contains("not a supported runtime"),
+                "{e:#}"
+            );
+        }
         assert_eq!(
-            (
-                dead_hits.load(SeqCst),
-                upstream_hits.load(SeqCst),
-                github_hits.load(SeqCst)
-            ),
-            (1, 1, 1)
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no request"
         );
+        assert_eq!(entries(&dir), 0);
+    }
+
+    /// D148: 0.41.1 is the floor and 0.43.3 the default; every listed version has both
+    /// architecture pins and the real download paths are proven by `scripts/fetch-pocketbase.sh`.
+    #[test]
+    fn the_floor_and_the_current_line_are_the_whole_catalogue() {
+        assert_eq!(supported(), ["0.41.1", "0.42.3", "0.43.1", "0.43.3"]);
+        assert_eq!(latest(), "0.43.3");
+        assert!(is_supported(LEGACY));
+        for v in supported() {
+            for arch in ["amd64", "arm64"] {
+                let digest = PINNED["versions"][v][arch].as_str().unwrap();
+                assert_eq!(digest.len(), 64, "{v} {arch}");
+            }
+        }
+        assert!(sources()[0].starts_with("https://github.com/"));
     }
 
     #[test]

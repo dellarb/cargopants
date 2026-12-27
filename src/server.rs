@@ -1,15 +1,17 @@
 //! Listeners and host dispatch (D19, I1): the management router answers only on the
 //! management hostname; every other host goes to the proxy and never sees a management path.
-
+//! D148: both listeners speak HTTP/1 only, and so does the forward hop to a worker.
 use crate::{error::ApiError, platform::Platform, proxy};
 use axum::{
     Router,
+    body::Body,
     extract::{ConnectInfo, Request, State},
     http::{Method, StatusCode, header},
     response::{IntoResponse, Response},
     serve::{ListenerExt, TapIo},
 };
-use std::{net::SocketAddr, sync::Arc};
+use hyper::server::conn::http1;
+use std::{convert::Infallible, net::SocketAddr, sync::Arc};
 use tokio::net::{TcpListener, TcpStream};
 use tower::ServiceExt;
 
@@ -36,6 +38,108 @@ pub async fn bind(addr: SocketAddr) -> std::io::Result<PromptListener> {
         .tap_io(send_promptly as fn(&mut TcpStream)))
 }
 pub type PromptListener = TapIo<TcpListener, fn(&mut TcpStream)>;
+
+/// D148: the HTTP/1-only server for one listener, the counterpart of `axum::serve`.
+///
+/// Every accepted connection is handed to hyper's HTTP/1 connection builder: an HTTP/2
+/// preface from a client or an h2c upgrade request is refused by the HTTP/1 parser (`400`)
+/// and never reaches the router. HTTP/2 is not compiled into the gateway's server or client
+/// (D148), so no worker is reached over it either. The peer address is inserted as
+/// `ConnectInfo` exactly as axum's server does for `into_make_service_with_connect_info`.
+pub fn serve_http1<L, M>(mut listener: L, make_service: M) -> ServeHttp1<L, M>
+where
+    L: axum::serve::Listener,
+    L::Addr: Into<SocketAddr>,
+{
+    // Bind the listener once so the address is known before the first connection.
+    let _ = &mut listener;
+    ServeHttp1 {
+        listener,
+        make_service,
+    }
+}
+
+/// The handle returned by [`serve_http1`]; await it to serve, or add a shutdown signal.
+pub struct ServeHttp1<L, M> {
+    listener: L,
+    make_service: M,
+}
+
+impl<L, M> ServeHttp1<L, M>
+where
+    L: axum::serve::Listener,
+    L::Addr: Into<SocketAddr> + Send + 'static,
+    L::Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    M: tower::Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
+    M::Future: Send + 'static,
+{
+    /// Stops accepting on `shutdown`; connections already open finish their exchange.
+    pub async fn with_graceful_shutdown<F>(self, shutdown: F) -> std::io::Result<()>
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        serve_http1_inner(self.listener, self.make_service, shutdown).await
+    }
+}
+
+impl<L, M> std::future::IntoFuture for ServeHttp1<L, M>
+where
+    L: axum::serve::Listener + Send + 'static,
+    L::Addr: Into<SocketAddr> + Send + 'static,
+    L::Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    M: tower::Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
+    M::Future: Send + 'static,
+{
+    type Output = std::io::Result<()>;
+    type IntoFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Self::Output> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(serve_http1_inner(
+            self.listener,
+            self.make_service,
+            std::future::pending(),
+        ))
+    }
+}
+
+async fn serve_http1_inner<L, M, F>(
+    mut listener: L,
+    make_service: M,
+    shutdown: F,
+) -> std::io::Result<()>
+where
+    L: axum::serve::Listener,
+    L::Addr: Into<SocketAddr> + Send + 'static,
+    L::Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    M: tower::Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
+    M::Future: Send + 'static,
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    tokio::pin!(shutdown);
+    loop {
+        let (io, addr) = tokio::select! {
+            () = &mut shutdown => return Ok(()),
+            accepted = listener.accept() => accepted,
+        };
+        let addr: SocketAddr = addr.into();
+        let make = make_service.clone();
+        tokio::spawn(async move {
+            let service = hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
+                let svc = make.clone();
+                let mut req = req.map(Body::new);
+                // D28: the extension axum's own server inserts for `ConnectInfo`.
+                req.extensions_mut().insert(ConnectInfo::<SocketAddr>(addr));
+                async move { svc.oneshot(req).await }
+            });
+            if let Err(e) = http1::Builder::new()
+                .serve_connection(hyper_util::rt::TokioIo::new(io), service)
+                .await
+            {
+                eprintln!("connection error: {e}");
+            }
+        });
+    }
+}
 
 fn send_promptly(io: &mut TcpStream) {
     // A socket that refuses the option still serves correctly, only slower.

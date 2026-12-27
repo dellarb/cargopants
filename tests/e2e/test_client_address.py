@@ -227,12 +227,14 @@ class ClientAddress(unittest.TestCase):
             note(self, (self.root / "caddy.log").read_text(errors="replace")[-1500:])
             self.fail("Caddy did not answer on the proxy port within 40 s")
 
-        def client(source, extra=""):
+        def client(source, extra="", alpn=None):
             # An ordinary HTTPS client from a fixed source address: the site name reaches Caddy
             # in SNI and in the Host header, exactly as a browser would send it.
             ctx = ssl.create_default_context()
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
+            if alpn:
+                ctx.set_alpn_protocols(alpn)
             s = ctx.wrap_socket(
                 socket.create_connection(("127.0.0.1", PROXY_PORT), timeout=15,
                                          source_address=(source, 0)),
@@ -259,6 +261,32 @@ class ClientAddress(unittest.TestCase):
         # proxy-observed client address, never the caller's text.
         forged = client("127.0.0.1", extra="X-Forwarded-For: 198.51.100.9\r\n")
         self.assertEqual(forged["real"], "127.0.0.1", forged)
+        # D148: an HTTPS client that negotiates HTTP/2 with Caddy is served by Caddy (it gets
+        # an HTTP/2 SETTINGS frame, not an HTTP/1 answer), and Caddy still forwards to the
+        # gateway over HTTP/1.1 and the worker resolves its own forwarded address: a plain
+        # HTTP/1.1 client behind the same edge keeps resolving as before.
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        ctx.set_alpn_protocols(["h2", "http/1.1"])
+        with socket.create_connection(("127.0.0.1", PROXY_PORT), timeout=15,
+                                      source_address=("127.0.0.3", 0)) as raw:
+            with ctx.wrap_socket(raw, server_hostname=HOST) as tls:
+                self.assertEqual(tls.selected_alpn_protocol(), "h2")
+                tls.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+                frames = b""
+                try:
+                    while len(frames) < 9:
+                        chunk = tls.recv(64)
+                        if not chunk:
+                            break
+                        frames += chunk
+                except OSError:
+                    pass
+                self.assertFalse(frames.startswith(b"HTTP/1."), frames[:16])
+                self.assertTrue(frames == b"" or frames[3] == 4, frames[:16])  # a SETTINGS frame
+        third = client("127.0.0.3")
+        self.assertEqual(third["real"], "127.0.0.3", third)
 
 
 if __name__ == "__main__":

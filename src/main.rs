@@ -168,18 +168,11 @@ async fn serve(cfg: Config) -> Result<()> {
     let wait = |mut rx: watch::Receiver<bool>| async move {
         let _ = rx.wait_for(|v| *v).await;
     };
-    let main_server = axum::serve(
-        main_listener,
-        main_app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown(wait(stop_rx.clone()));
+    let main_server =
+        server::serve_http1(main_listener, main_app).with_graceful_shutdown(wait(stop_rx.clone()));
     match management {
         Some((l, app)) => {
-            let mgmt_server = axum::serve(
-                l,
-                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-            )
-            .with_graceful_shutdown(wait(stop_rx));
+            let mgmt_server = server::serve_http1(l, app).with_graceful_shutdown(wait(stop_rx));
             tokio::try_join!(main_server, mgmt_server)?;
         }
         None => main_server.await?,

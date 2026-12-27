@@ -159,14 +159,25 @@ back if it does not start. Going back later means restoring that backup.
 
 | PocketBase | Deploy, sleep and wake | Import a backup | Upgrade | Open PocketBase Admin |
 | --- | --- | --- | --- | --- |
-| 0.39.11 | Tested | Tested | To any newer listed version | Older line: dependency findings recorded |
-| 0.40.6 | Tested | Tested | To any newer listed version | Older line: dependency findings recorded |
 | 0.41.1 | Tested | Tested | To any newer listed version | Older line: dependency findings recorded |
 | 0.42.3 | Tested | Tested | To 0.43.1 or 0.43.3 | Normal sign-in |
 | 0.43.1 | Tested | Tested | To 0.43.3 | One click for most apps |
 | 0.43.3 | Tested | Tested | Newest included | One click for most apps |
 
-Test evidence for each version is in [PocketBase versions](pocketbase-versions/README.md).
+The table is the catalogue: 0.41.1 is the oldest version offered (D148). 0.39.11 and 0.40.6
+were tested but are withdrawn — their prebuilt binaries carry older Go toolchain and
+dependency advisories — so a host with an app still pinned to one of them refuses to start
+until that app is upgraded on the previous host; see
+[PocketBase versions](pocketbase-versions/README.md) for each record, the dated evidence
+and the remaining advisories. Test evidence for each version is in the same place.
+
+### Transport: HTTP/1 only (D148)
+
+The gateway accepts and sends HTTP/1 only. An HTTP/2 client in front of it (for example a
+browser over the HTTPS edge that negotiates h2 with Caddy) is served HTTP/2 by that edge,
+which forwards to the gateway over HTTP/1.1; the gateway's own request to the app's
+PocketBase worker is HTTP/1.1 as well, so no HTTP/2 path reaches a worker. No setting is
+needed.
 
 ## What differs from stock PocketBase
 

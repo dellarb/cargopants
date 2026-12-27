@@ -7,17 +7,23 @@ Releases publish the image for linux/amd64 and linux/arm64 to
 README quick start pulls `latest`; the product is in development until the
 first release is tagged.
 
-## V1 candidate (decisions D1–D147)
+## V1 candidate (decisions D1–D148)
 
-- **Older PocketBase lines can be pinned (D146).** The catalogue now also carries 0.39.11
-  (latest patch of 0.39; includes the 0.39.7 worker-panic fix) and 0.40.6 (last release
-  GitHub served) for apps that cannot move to 0.43.x yet; new apps still default to 0.43.3
-  and existing pins are unchanged. Those releases stay on GitHub, so the lock can name an
-  archived location per version, tried after the mirror and the official host and held to
-  the same pinned SHA-256. 0.41.1 is also supported now that its official binaries and
-  checksums could be verified and mirrored (D147); it has no archive entry because GitHub
-  serves no v0.41.x release. Each version's record lists its test evidence and the older-line
-  Go dependency findings.
+- **PocketBase runtime security floor (D148).** The catalogue is now 0.41.1 (minimum),
+  0.42.3, 0.43.1 and 0.43.3 (the default for new apps). 0.39.11 and 0.40.6 were tested
+  and withdrew because their prebuilt binaries are on older Go toolchains and
+  `golang.org/x/net` versions with published advisories; the dashboard, API and installer
+  no longer offer them, and a host whose app is still pinned to one refuses to start until
+  that app is upgraded on its current host. Each version's record lists its test evidence
+  and the remaining advisories (0.42.3 and 0.41.1 carry two CPU-only Go `net/http`
+  findings; 0.43.1 and 0.43.3 carry none of them). The per-version archived download
+  location is gone: every supported release downloads from the public mirror first, the
+  official site second, and each zip is checked against the pinned SHA-256 before it is
+  cached (no binary ships in the image; a cached runtime works offline).
+- **The gateway speaks HTTP/1 only (D148).** Both listeners accept HTTP/1, and the forward
+  hop to an app's PocketBase worker is HTTP/1.1; HTTP/2 is no longer compiled in. A client
+  that negotiates HTTP/2 with the HTTPS edge (stock Caddy) is served by the edge, which
+  forwards HTTP/1.1. Forwarded addresses and headers behave as before.
 
 - **Custom Go apps are easier to package.** `examples/custom-runtime/` has a one-file adapter for an
   existing PocketBase app, a packaging script that preflights the build the way activation does, and

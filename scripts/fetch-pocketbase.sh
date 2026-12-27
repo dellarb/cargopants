@@ -2,7 +2,8 @@
 # Download every PocketBase runtime in the catalogue (pocketbase.lock) for this architecture
 # into build/<arch>/runtimes/<version>/pocketbase, verifying each SHA-256 from the lock.
 # The project's mirror is tried first, the official location as fallback (D138); fails when
-# neither gives a matching zip. Nothing else is ever fetched: the lock is the whole catalogue (D84).
+# neither gives a matching zip. Nothing else is ever fetched: the lock is the whole catalogue
+# (D84), and a version withdrawn from it is removed from the build context (D148).
 # For catalogue validation and the test image only (D137): the runtime image ships no
 # PocketBase. The `test` build reuses a verified copy from build/<arch>/runtimes/.
 # Usage: scripts/fetch-pocketbase.sh [amd64|arm64]   (default: host arch)
@@ -44,18 +45,6 @@ for version in $(lock versions); do
       echo "pocketbase $version ($arch): no verified download from $url" >&2
       rm -f "$zip.part"
     done
-    # D145: an older release the official host no longer serves is archived on GitHub.
-    archive=$(python3 -I -c 'import json,sys;print(json.load(open("pocketbase.lock")).get("archives",{}).get(sys.argv[1],""))' "$version")
-    if [ -z "$got" ] && [ -n "$archive" ]; then
-      url=$(echo "$archive" | sed "s/{version}/$version/g; s/{arch}/$arch/g")
-      if curl --fail --silent --show-error --location --retry 3 "$url" -o "$zip.part" \
-        && echo "$digest  $zip.part" | sha256sum -c --status; then
-        mv "$zip.part" "$zip"; got=1
-      else
-        echo "pocketbase $version ($arch): no verified download from $url" >&2
-        rm -f "$zip.part"
-      fi
-    fi
     [ -n "$got" ] || { echo "pocketbase $version ($arch): every location failed" >&2; exit 1; }
   fi
   python3 -I -c 'import sys,zipfile;open(sys.argv[2],"wb").write(zipfile.ZipFile(sys.argv[1]).read("pocketbase"))' "$zip" "$out/pocketbase"

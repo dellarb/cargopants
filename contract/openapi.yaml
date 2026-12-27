@@ -36,10 +36,13 @@ info:
     respawn. Further early exits count toward cooldown until the worker
     has run for 60 seconds or an explicit operation clears the cooldown.
 
-    **PocketBase runtimes (D9, D84, D146).** The image ships a curated catalogue of
+    **PocketBase runtimes (D9, D84, D148).** The image ships a curated catalogue of
     stock PocketBase versions (`GET /api/v1/info` `pocketbase_versions`, each
-    checksum-verified at build time and downloaded on first need); the catalogue
-    may cover several minor lines, each one exact upstream release, and every app
+    checksum-verified against the lock and downloaded on first need from the mirror
+    first, the official site second); the catalogue is the security floor D148 —
+    0.41.1 as the minimum and the current line, each one exact upstream release (0.39.11
+    and 0.40.6 were withdrawn for older toolchain/dependency advisories; 0.43.2 stayed
+    out for an upstream regression) — and every app
     is pinned to exactly one of them
     (`App.pocketbase`), chosen at creation (default: the newest,
     `pocketbase_version`) or carried by an imported archive. A pin never
@@ -58,6 +61,10 @@ info:
     `health: start_failed`. Provisioning and managed-identity steps run the
     app's pinned binary too. An image that no longer bundles a version some app
     is pinned to refuses to start, naming the apps, and changes nothing.
+
+    **HTTP/1 only (D148).** The gateway accepts HTTP/1 and forwards to a worker
+    only over HTTP/1.1; HTTP/2 is not offered or spoken on either hop. An HTTPS
+    edge that negotiates HTTP/2 with clients (stock Caddy) forwards HTTP/1.1.
 
     **Errors.** Every non-2xx response uses the `Error` schema (D22). Listeners
     reject absolute-form targets, CONNECT and protocol upgrades with `400
@@ -3937,7 +3944,7 @@ components:
         pocketbase_versions:
           type: array
           items: {type: string}
-          description: "D84: every supported, bundled stock PocketBase version, oldest first."
+          description: "D84, D148: every supported stock PocketBase version, oldest first (today 0.41.1, 0.42.3, 0.43.1, 0.43.3). Downloaded on first need; no binary ships in the image."
         timezone: {type: [string, "null"], description: "Only for authenticated requests (D144): the host setting `timezone`, null when unset."}
         pocketbase_reference:
           description: "Official upstream references for exactly `pocketbase_version`, derived from the same catalogue (D62). Upstream publishes no version-specific docs: `docs` is the general official documentation (`docs_scope: general`), not a mirror, and may describe a newer release than the one bundled; check `release` and `changelog` for what differs."

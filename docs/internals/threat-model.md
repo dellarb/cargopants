@@ -80,27 +80,41 @@ The route list was verified against PocketBase 0.43.1 and is pinned by the
 unit test `admin_route_surface`. For the 0.42.3 catalogue entry (D84) the
 route strings embedded in the binary are a subset of 0.43.1's (0.43.1 adds only
 the public `/api/oauth2-redirect/confirm`), so the gated surface is unchanged.
-The older lines in the catalogue (0.39.11, 0.40.6, 0.41.1, D146/D147) keep the same admin
-routes; before 0.42.0 PocketBase ignores an unrecognised `Authorization` header
-instead of answering 401, and the platform's D29 block and scoped keys are
-unchanged. Re-verify before adding a version; the e2e `runtimes` group repeats
-the admin-route, authentication, identity and sandbox regressions on each one.
+The catalogue is the security floor D148: 0.41.1 (the minimum; its prebuilt Go 1.27.3
+binary ignores an unrecognised `Authorization` header like 0.39/0.40), 0.42.3, 0.43.1 and
+0.43.3. The platform's D29 block and scoped keys hold on all of them, and the e2e
+`runtimes` group repeats the admin-route, authentication, identity and sandbox
+regressions on each one. 0.39.11 and 0.40.6 are withdrawn: their prebuilt binaries sit on
+older Go toolchains and `golang.org/x/net` versions with published advisories (CPU-only;
+each record lists them), which a prebuilt binary cannot be patched for.
 
-## PocketBase runtimes (D84)
+## PocketBase runtimes (D84, D148)
 
 Stock runtime binaries are downloaded over HTTPS only for catalogue versions
-(D137), from the project's mirror or else the official site, or last from a version's
-archived GitHub location in the lock (D138, D146; none is trusted further than the pin), checksum-verified against the `pocketbase.lock` compiled into the gateway
-before extraction, and installed atomically under `<data>/runtimes`, owned by the
-gateway identity and not writable by any app identity. The checksum is of the release
-zip and is checked at download; a later use checks only owner and mode, so whoever
-can write the data directory as root or the gateway can replace a binary. The gateway
-resolves a binary only from that catalogue and refuses (fails closed) an unsupported version, a
-missing file, a symlink or a writable binary. Nothing an app controls (its
-release, variables, data or archive) can name a path or supply a binary; an
-archive or manifest can only name a version, which must be in the catalogue.
-Pins change only through the host-only runtime upgrade or a restore of data
-captured with another version.
+(D137), from the project's mirror first, then the official site (D138; neither is
+trusted further than the pin): each zip is checksum-verified against the
+`pocketbase.lock` compiled into the gateway before extraction, and installed atomically
+under `<data>/runtimes` (a version withdrawn from the lock is removed from the build
+context and refused before any download). The lock has no per-version archive location
+(removed with its last users, D148), so only these two locations are ever tried. The
+checksum is of the release zip and is checked at download; a later use checks only owner
+and mode, so whoever can write the data directory as root or the gateway can replace a
+binary. The gateway resolves a binary only from that catalogue and refuses (fails
+closed) an unsupported version, a missing file, a symlink or a writable binary. Nothing
+an app controls (its release, variables, data or archive) can name a path or supply a
+binary; an archive or manifest can only name a version, which must be in the catalogue.
+Pins change only through the host-only runtime upgrade or a restore of data captured
+with another version.
+
+## Worker transport is HTTP/1 only (D148)
+
+The gateway's listeners accept HTTP/1 only and the gateway reaches a worker only over
+HTTP/1.1 (`reqwest` without any HTTP/2 feature is compiled in). An HTTP/2 client or
+edge (stock Caddy negotiating h2) is answered by the edge, which forwards HTTP/1.1;
+an HTTP/2 preface or h2c upgrade sent to the gateway is refused by the HTTP/1 parser
+(`400`). The Go `net/http` HTTP/2 findings that affect Go 1.26/1.27 prebuilt PocketBase
+binaries (x/net `http2`, D148 records) are therefore not reachable from the gateway, and
+no unintended HTTP/2 worker path exists.
 
 ## Archive path safety
 
