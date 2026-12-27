@@ -37,12 +37,13 @@ enforces this too.
 | 0.43.2 | Validated, not shipped: upstream regression fixed in 0.43.3 | [0.43.2](0.43.2.md) |
 | 0.43.1 | Supported (amd64 validated, legacy pin) | [0.43.1](0.43.1.md) |
 | 0.42.3 | Supported (amd64 validated) | [0.42.3](0.42.3.md) |
-| 0.41.1 | Excluded: no official binary or checksums from an authoritative upstream | [0.41.1](0.41.1.md) |
+| 0.41.1 | Supported (amd64 validated; older-line dependency findings recorded) | [0.41.1](0.41.1.md) |
 | 0.40.6 | Supported (amd64 validated; older-line dependency findings recorded) | [0.40.6](0.40.6.md) |
 | 0.39.11 | Supported (amd64 validated; 0.39.7 #7762 panic fix; older-line dependency findings recorded) | [0.39.11](0.39.11.md) |
 
-Older lines (0.39.11, 0.40.6) exist for apps that cannot move to the current line yet.
+Older lines (0.39.11, 0.40.6, 0.41.1) exist for apps that cannot move to the current line yet.
 They carry older Go toolchain and `golang.org/x/net` versions with published advisories
 (see each record); no new app is created on them unless the app's pin asks for one, and a
 new app's default stays 0.43.3. Older releases are fetched from their archived GitHub
-location when the mirror and the official host do not serve them (D146).
+location when the mirror and the official host do not serve them (D146). 0.41.1 has no such
+location (GitHub serves no v0.41.x release) and is served by the mirror (D147).

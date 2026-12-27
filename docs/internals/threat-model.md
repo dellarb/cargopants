@@ -80,7 +80,7 @@ The route list was verified against PocketBase 0.43.1 and is pinned by the
 unit test `admin_route_surface`. For the 0.42.3 catalogue entry (D84) the
 route strings embedded in the binary are a subset of 0.43.1's (0.43.1 adds only
 the public `/api/oauth2-redirect/confirm`), so the gated surface is unchanged.
-The older lines in the catalogue (0.39.11, 0.40.6, D146) keep the same admin
+The older lines in the catalogue (0.39.11, 0.40.6, 0.41.1, D146/D147) keep the same admin
 routes; before 0.42.0 PocketBase ignores an unrecognised `Authorization` header
 instead of answering 401, and the platform's D29 block and scoped keys are
 unchanged. Re-verify before adding a version; the e2e `runtimes` group repeats
