@@ -7,7 +7,16 @@ Releases publish the image for linux/amd64 and linux/arm64 to
 README quick start pulls `latest`; the product is in development until the
 first release is tagged.
 
-## V1 candidate (decisions D1–D144)
+## V1 candidate (decisions D1–D146)
+
+- **Older PocketBase lines can be pinned (D146).** The catalogue now also carries 0.39.11
+  (latest patch of 0.39; includes the 0.39.7 worker-panic fix) and 0.40.6 (last release
+  GitHub served) for apps that cannot move to 0.43.x yet; new apps still default to 0.43.3
+  and existing pins are unchanged. Those releases stay on GitHub, so the lock can name an
+  archived location per version, tried after the mirror and the official host and held to
+  the same pinned SHA-256. 0.41.x is excluded (no official binary or checksums could be
+  obtained). Each version's record lists its test evidence and the older-line Go dependency
+  findings.
 
 - **Custom Go apps are easier to package.** `examples/custom-runtime/` has a one-file adapter for an
   existing PocketBase app, a packaging script that preflights the build the way activation does, and

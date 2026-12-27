@@ -36,9 +36,11 @@ info:
     respawn. Further early exits count toward cooldown until the worker
     has run for 60 seconds or an explicit operation clears the cooldown.
 
-    **PocketBase runtimes (D9, D84).** The image bundles a curated catalogue of
+    **PocketBase runtimes (D9, D84, D146).** The image ships a curated catalogue of
     stock PocketBase versions (`GET /api/v1/info` `pocketbase_versions`, each
-    checksum-verified at build time); every app is pinned to exactly one of them
+    checksum-verified at build time and downloaded on first need); the catalogue
+    may cover several minor lines, each one exact upstream release, and every app
+    is pinned to exactly one of them
     (`App.pocketbase`), chosen at creation (default: the newest,
     `pocketbase_version`) or carried by an imported archive. A pin never
     changes implicitly: only an explicit `POST /apps/{id}/runtime-upgrade` (host,

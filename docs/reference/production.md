@@ -159,6 +159,8 @@ back if it does not start. Going back later means restoring that backup.
 
 | PocketBase | Deploy, sleep and wake | Import a backup | Upgrade | Open PocketBase Admin |
 | --- | --- | --- | --- | --- |
+| 0.39.11 | Tested | Tested | To any newer listed version | Older line: dependency findings recorded |
+| 0.40.6 | Tested | Tested | To any newer listed version | Older line: dependency findings recorded |
 | 0.42.3 | Tested | Tested | To 0.43.1 or 0.43.3 | Normal sign-in |
 | 0.43.1 | Tested | Tested | To 0.43.3 | One click for most apps |
 | 0.43.3 | Tested | Tested | Newest included | One click for most apps |

@@ -80,13 +80,17 @@ The route list was verified against PocketBase 0.43.1 and is pinned by the
 unit test `admin_route_surface`. For the 0.42.3 catalogue entry (D84) the
 route strings embedded in the binary are a subset of 0.43.1's (0.43.1 adds only
 the public `/api/oauth2-redirect/confirm`), so the gated surface is unchanged.
-Re-verify before adding a version; the e2e `runtimes` group repeats the
-admin-route, authentication, identity and sandbox regressions on each one.
+The older lines in the catalogue (0.39.11, 0.40.6, D146) keep the same admin
+routes; before 0.42.0 PocketBase ignores an unrecognised `Authorization` header
+instead of answering 401, and the platform's D29 block and scoped keys are
+unchanged. Re-verify before adding a version; the e2e `runtimes` group repeats
+the admin-route, authentication, identity and sandbox regressions on each one.
 
 ## PocketBase runtimes (D84)
 
 Stock runtime binaries are downloaded over HTTPS only for catalogue versions
-(D137), from the project's mirror or else the official site (D138; neither is trusted further than the pin), checksum-verified against the `pocketbase.lock` compiled into the gateway
+(D137), from the project's mirror or else the official site, or last from a version's
+archived GitHub location in the lock (D138, D146; none is trusted further than the pin), checksum-verified against the `pocketbase.lock` compiled into the gateway
 before extraction, and installed atomically under `<data>/runtimes`, owned by the
 gateway identity and not writable by any app identity. The checksum is of the release
 zip and is checked at download; a later use checks only owner and mode, so whoever

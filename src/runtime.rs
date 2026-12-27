@@ -91,7 +91,7 @@ pub fn arch() -> &'static str {
 }
 
 /// Where a release zip is downloaded from: the project's mirror, then the official location
-/// of the same files (D138), then — for a release the official host no longer serves (D145)
+/// of the same files (D138), then — for a release the official host no longer serves (D146)
 /// — its archived GitHub location when the lock names one. `{version}` and `{arch}` are to be
 /// filled in.
 pub fn sources() -> Vec<String> {
@@ -106,7 +106,7 @@ pub fn sources() -> Vec<String> {
         .collect()
 }
 
-/// D145: older releases stay on GitHub while the official host serves only the current ones.
+/// D146: older releases stay on GitHub while the official host serves only the current ones.
 /// The archive location is per version and only ever adds a last fallback.
 pub fn archive(version: &str) -> Option<String> {
     PINNED["archives"][version].as_str().map(str::to_owned)
@@ -311,7 +311,7 @@ mod tests {
         assert!(!v.is_empty());
         assert!(v.windows(2).all(|w| is_upgrade(&w[0], &w[1])));
         assert_eq!(latest(), v.last().unwrap());
-        // D145: 0.39.11 is the oldest line the platform supports.
+        // D146: 0.39.11 is the oldest line the platform supports.
         assert!(v.iter().all(|x| order(x).unwrap() >= [0, 39, 11]), "{v:?}");
         assert!(archive("0.39.11").is_some() && archive("0.43.3").is_none());
         // The pin migration's version stays in the catalogue (existing apps run it).
@@ -463,14 +463,19 @@ mod tests {
         assert!(s[1].starts_with("https://ganigeorgiev.com/"), "{s:?}");
     }
 
-    /// D145: an older release the official host no longer serves has its archived GitHub
+    /// D146: an older release the official host no longer serves has its archived GitHub
     /// location as the last fallback, held to the same lock digest like every other location.
     #[tokio::test]
     async fn an_archived_version_falls_back_to_its_github_location() {
         use std::sync::atomic::Ordering::SeqCst;
         let (zip, digest) = release_zip();
         let archived = "0.39.11";
-        assert!(is_supported(archived) && archive(archived).unwrap().starts_with("https://github.com/"));
+        assert!(
+            is_supported(archived)
+                && archive(archived)
+                    .unwrap()
+                    .starts_with("https://github.com/")
+        );
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("runtimes").join(arch());
         let (dead, dead_hits) = serve(404, Vec::new()).await;
@@ -487,7 +492,11 @@ mod tests {
         .await;
         assert_eq!(fetched.unwrap(), dir.join(archived).join("pocketbase"));
         assert_eq!(
-            (dead_hits.load(SeqCst), upstream_hits.load(SeqCst), github_hits.load(SeqCst)),
+            (
+                dead_hits.load(SeqCst),
+                upstream_hits.load(SeqCst),
+                github_hits.load(SeqCst)
+            ),
             (1, 1, 1)
         );
     }

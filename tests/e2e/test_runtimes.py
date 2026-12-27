@@ -499,7 +499,7 @@ class Runtimes(unittest.TestCase):
             self.assertEqual(dest.api("GET", "/api/v1/apps/never")[0], 404)
 
     def test_older_runtimes_keep_the_web_and_job_surface_the_platform_relies_on(self):
-        """D145: on every catalogue runtime, before the 0.43 line as well: normal HTTP, a
+        """D146: on every catalogue runtime, before the 0.43 line as well: normal HTTP, a
         realtime SSE stream, a cron job listed and firing, and the same pinned binary still
         serving afterwards. The wider regression set is `test_security_regressions...`."""
         with Workdir() as root:
@@ -587,7 +587,7 @@ class Runtimes(unittest.TestCase):
                     self.assertEqual((s, code(b)), (403, "forbidden"), version)
                     # A platform key on an app host reaches only PocketBase and grants nothing.
                     # Since 0.42.0 PocketBase answers any unrecognised Authorization header
-                    # with its own 401 (D145); before that it ignored the header, so a public
+                    # with its own 401 (D146); before that it ignored the header, so a public
                     # list rule simply lists and a protected one still refuses.
                     s, _, b = gw.host(host, path="/api/collections/notes/records", headers={"Authorization": f"Bearer {BOOTSTRAP}"})
                     if version_at_least(version, (0, 42, 0)):
