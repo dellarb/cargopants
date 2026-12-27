@@ -1268,7 +1268,14 @@ mod tests {
     #[test]
     fn a_flood_that_never_goes_quiet_still_reports_its_drops() {
         let (_d, s) = store(DEFAULT_MAX_BYTES);
-        let sink = LineSink::new(s.clone(), "a1", &[]);
+        // Keep the entire burst in one interval. A slow producer can otherwise
+        // cross the report boundary on its last line and clear the counter.
+        let now = Arc::new(Mutex::new(Instant::now()));
+        let clock = {
+            let now = now.clone();
+            Arc::new(move || *now.lock().unwrap())
+        };
+        let sink = LineSink::with_clock(s.clone(), "a1", &[], clock);
         let line = vec![b'f'; 1000];
         // The first drop is reported immediately. Simulate the next report interval
         // without quieting or closing the pipe.
@@ -1276,11 +1283,11 @@ mod tests {
             sink.line(&line, false);
         }
         {
-            let mut bucket = sink.bucket.lock().unwrap();
+            let bucket = sink.bucket.lock().unwrap();
             assert!(bucket.reported.is_some());
             assert!(bucket.dropped_lines > 0);
-            bucket.reported = Some(Instant::now() - Duration::from_secs(1));
         }
+        *now.lock().unwrap() += Duration::from_secs(1);
         sink.line(&line, false);
         s.flush_blocking();
         let mut life = q(100);
