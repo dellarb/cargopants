@@ -15,6 +15,7 @@ first release is tagged.
 
 ## V1 candidate (decisions D1–D148)
 
+- **WebSockets (D145).** The HTTP/1 listener now hands upgraded app connections to the proxy so data can flow after the handshake.
 - **PocketBase runtime security floor (D148).** The catalogue is now 0.41.1 (minimum),
   0.42.3, 0.43.1 and 0.43.3 (the default for new apps). 0.39.11 and 0.40.6 were tested
   and withdrew because their prebuilt binaries are on older Go toolchains and

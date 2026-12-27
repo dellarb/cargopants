@@ -133,6 +133,7 @@ where
             });
             if let Err(e) = http1::Builder::new()
                 .serve_connection(hyper_util::rt::TokioIo::new(io), service)
+                .with_upgrades()
                 .await
             {
                 eprintln!("connection error: {e}");
