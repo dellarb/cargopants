@@ -171,7 +171,7 @@ async function main() {
 
   const browser = await chromium.launch({
     executablePath,
-    args: ["--no-sandbox", "--host-resolver-rules=MAP manage.example.test 127.0.0.1, MAP *.example.test 127.0.0.1"],
+    args: ["--no-sandbox", `--host-resolver-rules=MAP *.example.test ${process.env.BROWSER_ADDRESS || "127.0.0.1"}`],
   });
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, acceptDownloads: true, ignoreHTTPSErrors: true, permissions: ["clipboard-read", "clipboard-write"] });
   const page = await context.newPage();
@@ -270,7 +270,7 @@ async function main() {
     await page.getByRole("heading", { name: "Apps" }).waitFor();
     await page.locator("#caller-summary").filter({ hasText: "via session" }).waitFor();
     await page.goto(baseUrl + "/#/host");
-    await page.getByRole("heading", { name: "Host" }).waitFor();
+    await page.getByRole("heading", { name: "Host", exact: true }).waitFor();
     // Host settings are one neat table: a row per variable, with its value and
     // a one-sentence detail beside its name.
     await page.locator(".host-settings-table").first().getByRole("columnheader", { name: "Variable" }).waitFor();
@@ -1370,7 +1370,7 @@ async function main() {
 
   await step("host settings save and limits show their true kinds", async () => {
     await page.goto(baseUrl + "/#/host");
-    await page.getByRole("heading", { name: "Host" }).waitFor();
+    await page.getByRole("heading", { name: "Host", exact: true }).waitFor();
     await page.locator(".alert, .card").first().waitFor();
     const age = page.getByLabel(/Log retention/);
     const before = await age.inputValue();

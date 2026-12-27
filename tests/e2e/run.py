@@ -40,6 +40,18 @@ GROUPS = {"launcher": "test_launcher", "gateway": "test_gateway", "platform": "t
 # leave idle. Like the phase4 shards, each module's shards partition it
 # exactly once; the whole group stays selectable for direct runs.
 SHARDS = {
+    # Keep the real cron wait in the fast gate. Launch it immediately so
+    # other containers can work while the apps wait for the next UTC tick.
+    "runtimes-cron": ("test_runtimes", ["Runtimes.test_every_runtime_keeps_the_web_and_job_surface_the_platform_relies_on"]),
+    "runtimes-rest": ("test_runtimes", [
+        "Runtimes.test_an_empty_cache_offline_fails_visibly_and_a_cached_runtime_needs_no_network",
+        "Runtimes.test_an_upgrade_can_keep_the_active_release",
+        "Runtimes.test_archives_carry_their_runtime_across_hosts",
+        "Runtimes.test_custom_release",
+        "Runtimes.test_security_regressions_hold_on_every_runtime",
+        "Runtimes.test_two_apps_run_different_runtimes_with_independent_lifecycles",
+        "Runtimes.test_upgrade_succeeds_and_a_failed_upgrade_puts_everything_back",
+    ]),
     "phase4-egress": ("test_phase4", ["Egress"]),
     "phase4-scheduled-reconcile": ("test_phase4", ["ScheduledJobs.test_runtime_jobs_follow_the_current_registrations_and_named_zones_load"]),
     "phase4-scheduled-timezone": ("test_phase4", ["ScheduledJobs.test_a_cron_timezone_is_followed_by_pocketbase_and_never_slept_through"]),

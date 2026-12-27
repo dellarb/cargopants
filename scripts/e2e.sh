@@ -32,6 +32,8 @@
 #   E2E_ISOLATION=<m>  ISOLATION for every gateway the tests start (auto|standard|strict)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/test_resources.sh
+test_limits "${TEST_E2E_MB:-$((test_ram/2/${TEST_E2E_JOBS:-1}))}"
 platform=()
 arch=$(uname -m); case "$arch" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; esac
 tag="platform-test"
@@ -42,28 +44,40 @@ if [ "${1:-}" = "--platform" ]; then platform=(--platform "$2"); arch="${2#linux
 # invocations are unaffected. The image build itself reuses any PocketBase
 # runtime already fetched into build/<arch>/runtimes (D84) and downloads only
 # a missing or mismatched one.
-if [ "${E2E_SKIP_BUILD:-0}" != 1 ] || [ -z "$(docker images -q "$tag")" ]; then
+if [ -n "${E2E_IMAGE_ID:-}" ]; then
+  tag=$E2E_IMAGE_ID
+elif [ "${E2E_SKIP_BUILD:-0}" != 1 ] || [ -z "$(docker images -q "$tag")" ]; then
   mkdir -p build
   exec 9>"$PWD/build/.e2e-build.lock"
   if command -v flock >/dev/null 2>&1; then flock 9; fi
-  docker build -q "${platform[@]}" --target test -t "$tag" . >/dev/null
+  tag=$(docker build -q "${platform[@]}" --target test -t "$tag" .)
   exec 9>&-
 fi
-[ "${E2E_BUILD_ONLY:-0}" = 1 ] && exit 0
+if [ "${E2E_BUILD_ONLY:-0}" = 1 ]; then
+  if [ -n "${E2E_IMAGE_FILE:-}" ]; then docker image inspect -f '{{.Id}}' "$tag" > "$E2E_IMAGE_FILE"; fi
+  exit 0
+fi
 extra=()
+test_mount() {
+  if [ "${TEST_TMPFS:-1}" = 1 ]; then
+    extra+=(--tmpfs "$1:exec,nosuid,nodev,uid=0,gid=0,mode=0711,size=${TEST_SCRATCH_MB:-${limits[1]%m}}m")
+  else
+    extra+=(-v "$1")
+  fi
+}
+test_mount /data
 # /data is executable (D137: cached runtimes run from it). /native-test holds custom release fixtures.
-if [[ $# == 0 || " $* " == *" runtimes "* ]]; then
-  extra+=(--tmpfs /native-test:exec,nosuid,nodev,uid=0,gid=0,mode=0711,size=1g)
+if [[ $# == 0 || " $* " == *" runtimes "* || " $* " == *" runtimes-rest "* ]]; then
+  test_mount /native-test
 fi
 if [ -n "${E2E_CADDY_BIN:-}" ]; then extra+=(-v "$E2E_CADDY_BIN:/usr/local/bin/e2e-caddy:ro" -e E2E_CADDY_BIN=/usr/local/bin/e2e-caddy); fi
 if [ -n "${E2E_EXTRA:-}" ]; then read -r -a more <<<"$E2E_EXTRA"; extra+=("${more[@]}"); fi
 if [ "${E2E_NO_LANDLOCK:-0}" = 1 ]; then extra+=(--security-opt "seccomp=$PWD/scripts/seccomp-no-landlock.json" -e E2E_NO_LANDLOCK=1); fi
 if [ -n "${E2E_ISOLATION:-}" ]; then extra+=(-e "E2E_ISOLATION=$E2E_ISOLATION"); fi
-docker run --rm "${platform[@]}" --init --read-only --network none --user 0:0 --cap-drop ALL \
+docker run --rm "${limits[@]}" "${platform[@]}" --init --read-only --network none --user 0:0 --cap-drop ALL \
   --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add KILL --cap-add SETGID \
   --cap-add SETPCAP --cap-add SETUID \
-  --security-opt no-new-privileges:true --memory 2g --pids-limit 2048 \
-  --tmpfs /data:exec,uid=0,gid=0,mode=0711,size=1g \
+  --security-opt no-new-privileges:true --pids-limit 2048 \
   -v "$PWD/tests/e2e/resolv.conf:/etc/resolv.conf:ro" \
   "${extra[@]}" \
-  -e E2E_REPORT=/data/report.json "$tag" "$@"
+  -e "TEST_READY_JOBS=${TEST_READY_JOBS:-$test_cpus}" -e E2E_REPORT=/data/report.json "$tag" "$@"

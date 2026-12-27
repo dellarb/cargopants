@@ -55,7 +55,7 @@ Pushing the tag runs `.github/workflows/release.yml`: it validates the tag, runs
 
 ```bash
 scripts/test.sh --suite rust dashboard   # Rust integration tests for the dashboard
-scripts/test-ui.sh                       # dashboard client unit tests (mock; needs node)
+scripts/test-ui.sh                       # dashboard client unit tests (pinned Node container)
 scripts/test.sh --suite e2e <group>      # one end-to-end group in a container (groups in tests/e2e/run.py)
 scripts/browser-test.sh                 # rendered dashboard and dialogs (Node, Chromium and Docker)
 scripts/test.sh --last                   # reprint the newest summary
@@ -81,3 +81,25 @@ After editing the test runner or report parser, run `tests/runner/harness.sh` to
 ## License
 
 Contributions to this project are licensed under [AGPL-3.0-only](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for upstream licences.
+
+### Test resources and diagnostics
+
+Use `scripts/test.sh --suite rust --exact <name>` or `scripts/test.sh --suite e2e dashboard` for a focused check. The UI and browser wrappers select `--suite ui` and `--suite browser` separately. Browser lanes require Node, Playwright and Chromium on a Linux host that can reach Docker bridge addresses. Select one with `BROWSER_LANES=http`, `https` or `clientip`. No host ports are published.
+
+Each run writes the complete engine output, failures, per-test detail, metadata and relative timestamps under `.scratch/test-logs/run-*/`. Inspect `timeline/` for per-lane output and `tests.txt` for test durations in seconds. Parallel engine times overlap. The append-only `history.tsv` survives `--prune`. Use `TEST_LOG_DIR` for another location accessible to Docker. Keep the build caches in `target/` and `build/<arch>/runtimes/`. Cargo always sees the checkout at `/work`.
+
+| Override | Default |
+| --- | --- |
+| `TEST_CPUS`, `TEST_RAM_MB` | Host processors and physical MiB, falling back to one processor and 4096 MiB |
+| `TEST_E2E_JOBS` | CPU count, doubled for sleeping scheduler shards, limited to one slot per 2 GiB |
+| `TEST_READY_JOBS`, `TEST_UI_JOBS` | CPU count for independent runtime probes and Node test files |
+| `TEST_RUST_BIN_JOBS`, `TEST_RUST_TEST_THREADS` | Half the CPUs for binaries, CPU count divided among binaries for test threads |
+| `TEST_CARGO_JOBS` | One quarter of CPUs for concurrent compilation |
+| `TEST_E2E_MB` | Half of RAM divided among e2e slots |
+| `TEST_RUST_MB`, `TEST_BROWSER_MB` | One quarter of RAM per toolchain or browser service container |
+| `TEST_CONTRACT_MB`, `TEST_UI_MB` | One eighth of RAM per container |
+| `TEST_SCRATCH_MB` | Half the container limit for temporary build and test files, full container limit for e2e mounts |
+
+Memory and combined memory/swap limits match. Scratch counts toward that ceiling. Set `TEST_TMPFS=0` for container disk and disposable e2e volumes. Set the relevant job or thread count to one for serial execution. `TEST_PARALLEL=0` serialises lanes. The single-container e2e fallback also runs scheduled cases when no group is selected.
+
+Cargo steps share a target lock. Contract discovery uses one interpreter and shared validator state. Each browser lane owns a network and volume for its sequence of session, application and restore checks. Within an e2e shard, tests share the process namespace, seed files and worker discovery. Keep these sequences serial. Real-time cron, retention, eviction, drain and recovery assertions retain their original observation windows. The runtime cron shard stays in the fast gate and starts early. Each read-only tick probe opens its own connection.

@@ -5,6 +5,8 @@ upgrade that succeeds and one that fails after its migration committed (everythi
 archives carrying their runtime across hosts, and the security regressions run against every
 supported runtime."""
 import base64
+import concurrent.futures
+import functools
 import http.client as httpc
 import json
 import os
@@ -186,6 +188,7 @@ class Runtimes(unittest.TestCase):
         manifest = {"version": "native", "pocketbase": LATEST,
                     "runtime": {"kind": "custom", "architecture": {"aarch64": "arm64", "x86_64": "amd64"}[platform.machine()],
                                 "sha256": hashlib.sha256(binary).hexdigest()}}
+        @functools.cache
         def package(blob):
             return release(LATEST, "native", extra={"manifest.json": json.dumps(manifest), "pb_runtime/pocketbase": blob})
 
@@ -514,12 +517,16 @@ class Runtimes(unittest.TestCase):
             # every minute; every runtime's job is awaited together, once.
             pending = {app for app, _ in apps}
             deadline = time.monotonic() + 70
-            while pending and time.monotonic() < deadline:
-                for app in sorted(pending):
-                    if tick_fired(gw, app):
-                        pending.discard(app)
-                if pending:
-                    time.sleep(1)
+            # Each probe opens its own connections and only reads one app.
+            workers = min(len(RUNTIMES), int(os.environ.get("TEST_READY_JOBS", os.cpu_count() or 1)))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                while pending and time.monotonic() < deadline:
+                    probes = {app: pool.submit(tick_fired, gw, app) for app in sorted(pending)}
+                    for app, probe in probes.items():
+                        if probe.result():
+                            pending.discard(app)
+                    if pending:
+                        time.sleep(1)
             self.assertEqual(pending, set(), "every runtime's cron job fired")
             for app, version in apps:
                 with self.subTest(after_cron=version):

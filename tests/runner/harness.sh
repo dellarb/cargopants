@@ -36,7 +36,7 @@ run_fixture() {
   out_dir=$WORK/$fixture
   log_root=$out_dir/logs
   mkdir -p "$out_dir/scripts"
-  cp "$REPO/scripts/test_report.py" "$out_dir/scripts/"
+  cp "$REPO/scripts/test_report.py" "$REPO/scripts/test_resources.sh" "$out_dir/scripts/"
 
   # Copy the runner and swap only the execution step for a fixture copy.
   awk -v fx="$FIXTURES/$fixture.raw" '
@@ -303,6 +303,22 @@ check_tier() {
   [ "$(printf '%s\n' $slow | sort)" = "$(printf '%s\n' $want | sort)" ] \
     && echo "  ok   slow tier is exactly the minute-aligned tests" \
     || { echo "  FAIL slow tier ($slow) != minute-aligned tests ($want)"; FAILS=$((FAILS + 1)); }
+  # A new method must not silently fall out of a sharded module.
+  python3 - <<'PYTHON'
+import ast
+from pathlib import Path
+
+root = Path("tests/e2e")
+tree = ast.parse((root / "run.py").read_text())
+shards = next(ast.literal_eval(node.value) for node in tree.body
+              if isinstance(node, ast.Assign) and node.targets[0].id == "SHARDS")
+classes = ast.parse((root / "test_runtimes.py").read_text()).body
+expected = sorted(f"{cls.name}.{method.name}" for cls in classes if isinstance(cls, ast.ClassDef)
+                  for method in cls.body if isinstance(method, ast.FunctionDef) and method.name.startswith("test_"))
+actual = sorted(name for module, names in shards.values() if module == "test_runtimes" for name in names)
+if actual != expected:
+    raise SystemExit(f"runtime shards differ from test discovery: {actual} vs {expected}")
+PYTHON
   # --suite validation accepts `slow` and rejects an unknown name.
   local rc=0
   ( cd "$d" && TEST_LOG_DIR="$d/logs" "$REPO/scripts/test.sh" --suite nope ) > /dev/null 2>&1 || rc=$?

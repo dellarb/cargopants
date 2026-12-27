@@ -41,7 +41,7 @@ TIMEOUT = re.compile(r"^@@TIMEOUT@@ ")
 
 RUST_RUNNING = re.compile(r"^running (\d+) tests?$")
 RUST_BINARY = re.compile(r"^\s*(Running|Doc-tests)\b")
-RUST_TEST = re.compile(r"^test (.+?) \.\.\. (ok|FAILED|ignored)$")
+RUST_TEST = re.compile(r"^test (.+?) \.\.\. (ok|FAILED|ignored)(?: <([0-9.]+)s>)?$")
 HOST_LOG = re.compile(r'\{"event":"host\.[^\n]*\}$')
 RUST_RESULT = re.compile(
     r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;")
@@ -205,6 +205,8 @@ def parse_rust(seg):
             name = m.group(1)
             status = {"ok": "PASS", "FAILED": "FAIL", "ignored": "SKIPPED"}[m.group(2)]
             rec = Record(seg.name, name, status)
+            if m.group(3):
+                rec.duration_s = float(m.group(3))
             rec.lines = [text]
             if name in cur["parsed"]:
                 name2 = name + "#dup"
@@ -509,7 +511,10 @@ def parse_python(seg):
     joined = "\n".join(texts)
     groups_total = None
     reports = 0
-    test_seconds = {}
+    test_seconds = {
+        name: float(seconds) for seconds, name in
+        re.findall(r"(?m)^([0-9.]+)s[ \t]+\w+ \(([^)]+)\)", joined)
+    } if seg.name == "contract" else {}
     for idx, ch in enumerate(joined):
         if ch != "{":
             continue
@@ -529,7 +534,7 @@ def parse_python(seg):
             reports += 1
     # run.py's TimedResult reports per-test wall times in the JSON above;
     # file them onto the matching records (tests.txt column 4). Engines that
-    # report none (contract's unittest, libtest) leave the column "-".
+    # report none leave the column "-".
     for rec in seg.records:
         secs = test_seconds.get(rec.test_id)
         if isinstance(secs, (int, float)):
@@ -582,6 +587,37 @@ def main():
     for seg in segments:
         if seg.name == "rust":
             parse_rust(seg)
+        elif seg.name == "ui":
+            for _, line in seg.lines:
+                match = re.fullmatch(r"([✔✖]) (.+) \(([0-9.]+)ms\)", line)
+                if match:
+                    mark, name, ms = match.groups()
+                    rec = Record("ui", name, "PASS" if mark == "✔" else "FAIL")
+                    rec.lines = [line]
+                    rec.duration_s = float(ms) / 1000
+                    if mark == "✖":
+                        rec.message = line
+                        rec.lines = [text for _, text in seg.lines]
+                    seg.records.append(rec)
+                elif line.startswith("ℹ tests ") and int(line.split()[-1]) != len(seg.records):
+                    seg.mismatch.append(f"{line}, parsed {len(seg.records)}")
+            if not seg.records:
+                generic_suite_error(seg, "SUITE-ERROR", message="no Node test results")
+        elif seg.name == "browser":
+            lane = ""
+            for _, line in seg.lines:
+                if line.startswith("== lane "):
+                    lane = line.split()[2].rstrip(":")
+                elif line.startswith(("PASS ", "FAIL ")):
+                    result, step = line.split(" ", 1)
+                    rec = Record("browser", f"{lane}.{step}", result)
+                    rec.lines = [line]
+                    if result == "FAIL":
+                        rec.message = step
+                        rec.lines = [text for _, text in seg.lines]
+                    seg.records.append(rec)
+            if not seg.records and seg.rc == 0:
+                generic_suite_error(seg, "SUITE-ERROR", message="no browser test results")
         elif seg.name in ("contract", "e2e"):
             parse_python(seg)
         else:
@@ -637,11 +673,6 @@ def main():
                 rec.lines = [t for _, t in seg.lines[-20:]]
                 seg.records.append(rec)
                 all_records.append(rec)
-
-    # Per-test durations: the e2e runner reports them (see parse_python);
-    # libtest (stable) prints a result line on completion with no timing
-    # and the contract gate runs plain unittest, so rust/contract records
-    # keep "-" and their per-binary / per-suite times are used instead.
 
     totals = {"PASS": 0, "FAIL": 0, "ERROR": 0, "SKIPPED": 0}
     for rec in all_records:
@@ -737,6 +768,9 @@ def main():
     with meta_path.open("a") as f:
         import datetime
         f.write(f"finished={datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}\n")
+        for line in raw:
+            if re.fullmatch(r"(?:rustc |cargo |Python |v)\d+\.\d+\.\d+(?: \([^)]+\))?", line):
+                f.write(f"toolchain={line}\n")
         f.write(f"result={result}\n")
         f.write(f"count_mismatch={'yes' if mismatch_lines else 'no'}\n")
         for seg in segments:
@@ -745,7 +779,6 @@ def main():
 
     log_root = run_dir.parent
     history = log_root / "history.tsv"
-    is_new = not history.exists()
     import time as _time
     row = "\t".join([
         meta.get("run_id", run_dir.name), str(int(_time.time())),
@@ -756,7 +789,9 @@ def main():
         meta.get("command", ""), run_dir.name,
     ]) + "\n"
     with history.open("a") as f:
-        if is_new:
+        import fcntl
+        fcntl.flock(f, fcntl.LOCK_EX)
+        if not history.stat().st_size:
             f.write("run_id\tepoch\tgit_sha\tbranch\tdirty\tpass\tfail\terror\t"
                     "skipped\tresult\twall_s\tcommand\trun_dir\n")
         f.write(row)

@@ -3,6 +3,8 @@
 # Usage: scripts/check.sh [linux/amd64|linux/arm64]   (default: host arch)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/test_resources.sh
+test_limits "${TEST_CONTRACT_MB:-$((test_ram/8))}"
 platform=()
 arch_suffix=""
 if [ $# -ge 1 ]; then platform=(--platform "$1"); arch_suffix="-${1#linux/}"; fi
@@ -27,8 +29,9 @@ image="platform-contract-ci:$tag$arch_suffix"
 if [ "$build_needed" = 1 ] || [ -z "$(docker images -q "$image")" ]; then
   docker build -q "${platform[@]}" -t "$image" -f scripts/contract.Dockerfile scripts >/dev/null
 fi
-docker run --rm "${platform[@]}" --network bridge -v "$PWD:/src:ro" -w /src "$image" sh -ec '
+docker run --rm "${limits[@]}" "${scratch[@]}" "${platform[@]}" --network bridge -v "$PWD:/src:ro" -w /src "$image" sh -ec '
   uname -m
-  python -m unittest discover -s tests -v 2>&1
+  python -V
+  python -m unittest discover -s tests -v --durations 0 2>&1
   python scripts/contract_checks.py check
 '

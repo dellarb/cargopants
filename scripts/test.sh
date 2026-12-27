@@ -25,6 +25,8 @@
 #   scripts/test.sh --suite slow [shard ...]  the minute-boundary tier (see below);
 #                                            a shard name narrows it (default: all
 #                                            the slow shards)
+#   scripts/test.sh --suite ui              dashboard unit tests
+#   scripts/test.sh --suite browser         browser lanes (BROWSER_LANES)
 #   scripts/test.sh --last                   reprint newest summary, no run
 #   scripts/test.sh --full <test-id>         show one test's detail log
 #   scripts/test.sh --prune --keep N         delete all but newest N runs
@@ -37,7 +39,7 @@
 # Filters require --suite so a filter is never reinterpreted for the wrong
 # engine. Bounds: each suite (fmt/clippy/rust lane, contract, and each e2e
 # group) is wrapped in timeout(1); e2e additionally inherits e2e.sh's
-# container limits (--memory 2g --pids-limit 2048 --read-only --cap-drop ALL
+# container limits (host-sized memory, --pids-limit 2048 --read-only --cap-drop ALL
 # --network none).
 #
 # Parallelism (full runs and --suite e2e): a full run overlaps three lanes.
@@ -75,15 +77,11 @@
 # one container through the unchanged wrappers.
 # Each suite writes a fragment that is appended to raw.log in canonical
 # suite order afterwards, so the parser sees exactly the serial byte
-# layout. Set TEST_PARALLEL=0 for the previous fully-sequential behaviour. E2E concurrency defaults to a host-aware degree: detected CPU
-# count, capped by a memory guard (2 containers per GiB of RAM; the 2 GiB
-# per-container cap is a ceiling, measured use is ~35-100 MiB), at least 1;
-# override with TEST_E2E_JOBS=N. In a parallel full run the cargo lane is capped to a
-# quarter of the detected cores (at least 1), at least 1; override with
-# TEST_CARGO_JOBS=N. Serial and single-suite runs are uncapped. The Rust
-# suite's own binaries run concurrently (TEST_RUST_BIN_JOBS, default
-# detected cores / 2, at most 4) with TEST_RUST_TEST_THREADS per binary
-# (default detected cores / 4); TEST_RUST_BIN_JOBS=1 restores the single
+# layout. TEST_PARALLEL=0 serialises lanes. TEST_E2E_JOBS controls the
+# shard pool (one per CPU, twice that for slow, subject to available RAM).
+# TEST_CARGO_JOBS caps compilation in the parallel lane. TEST_RUST_BIN_JOBS
+# defaults to half the cores and TEST_RUST_TEST_THREADS divides the cores
+# among those binaries. TEST_RUST_BIN_JOBS=1 selects the standalone
 # serial cargo run. Environment: TEST_LOG_DIR (default .scratch/test-logs,
 # gitignored), TEST_TIMEOUT (per-suite seconds, default 1800).
 # Exit: 0 all pass, 1 any failure/error/count mismatch, 2 usage errors.
@@ -179,14 +177,14 @@ case "$MODE" in
 esac
 
 case "$SUITE" in
-  all|rust|contract|e2e|slow) ;;
+  all|rust|contract|e2e|slow|ui|browser) ;;
   *) fail_usage "--suite must be all, rust, contract, e2e or slow (got $SUITE)" ;;
 esac
 if [ "$EXACT" -eq 1 ]; then
   [ "$SUITE" = rust ] || fail_usage "--exact is only for --suite rust (e2e groups and contract arch are already exact)"
   [ "${#FILTER[@]}" -ge 1 ] || fail_usage "--exact needs a test name filter"
 fi
-if [ "$SUITE" = all ] && [ "${#FILTER[@]}" -gt 0 ]; then
+if [[ "$SUITE" =~ ^(all|ui|browser)$ ]] && [ "${#FILTER[@]}" -gt 0 ]; then
   fail_usage "filters need --suite (rust: test-name filter, contract: arch, e2e: group names)"
 fi
 TIMEOUT_S=${TEST_TIMEOUT:-1800}
@@ -196,45 +194,13 @@ case "$TIMEOUT_S" in *[!0-9]*|'') fail_usage "TEST_TIMEOUT must be a positive in
 PARALLEL=${TEST_PARALLEL:-1}
 case "$PARALLEL" in 0|1) ;; *) fail_usage "TEST_PARALLEL must be 0 or 1" ;; esac
 
-# Host-aware e2e concurrency: detected CPUs, capped by a memory guard. Each
-# e2e container is capped at 2 GiB (e2e.sh) but a measured running group uses
-# ~35-100 MiB (docker stats during a 12-group fan-out, 2026-12-23): the caps
-# are a ceiling against one runaway group, not the running footprint. The
-# guard below allows 2 containers per GiB of RAM (19 GiB -> 19, i.e. far more
-# than the CPU count ever asks for), which on this host (6 CPUs, 19 GiB)
-# leaves the degree at the 6 detected cores. It is NOT min(cpu, mem) with a
-# 2 GiB-per-container assumption, which starved a 19 GiB / 6 CPU host down to
-# 4 jobs: measured e2e wall fell from 70 s at 4 jobs to 51 s at 6 (2026-12-23),
-# so the conservative cap was a real cost in the fast run.
-# Detection is best-effort and non-fatal (unknown CPU -> 2, unknown RAM -> 1 job);
-# TEST_E2E_JOBS overrides the detected degree outright.
-#
-# The e2e fan-out is not CPU-bound: most groups spend their wall time asleep
-# on a minute boundary (scheduled jobs, scheduled backups) with the container
-# idle, so the degree is the detected core count (a container that only
-# sleeps costs no CPU) rather than a cores-minus-cargo reservation. The
-# containers' 2 GiB caps still sum to at most half of RAM; the cargo lane
-# then overlaps the fan-out with a separate, smaller thread/job allowance
-# (TEST_CARGO_JOBS), which is about compile bursts, not the container count.
-detect_cpu_jobs() {
-  local n=""
-  if command -v nproc >/dev/null 2>&1; then n=$(nproc 2>/dev/null || true); fi
-  case "$n" in *[!0-9]*|'') n=$(getconf _NPROCESSORS_ONLN 2>/dev/null || true) ;; esac
-  case "$n" in *[!0-9]*|'') n=2 ;; esac
-  [ "$n" -ge 1 ] || n=1
-  printf '%s' "$n"
-}
-# Memory guard for the e2e fan-out: 2 containers per GiB of RAM (measured
-# footprint ~35-100 MiB each, so this is ~10-30x the real use and never OOMs a
-# host with several groups in flight). A host with unknown RAM falls back to 1
-# job; TEST_E2E_JOBS overrides outright.
+source scripts/test_resources.sh
+test_limits "${TEST_RUST_MB:-$((test_ram/4))}"
+detect_cpu_jobs() { printf '%s' "$test_cpus"; }
 detect_mem_jobs() {
-  local kb=""
-  [ -r /proc/meminfo ] && kb=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || true)
-  case "$kb" in *[!0-9]*|'') printf '1'; return ;; esac
-  local jobs=$((kb / 2 / 1048576 * 2))
-  [ "$jobs" -ge 1 ] || jobs=1
-  printf '%s' "$jobs"
+  # Reserve half of RAM for all e2e containers, at least 1 GiB per slot.
+  local jobs=$((test_ram / 2048))
+  printf '%s' "$((jobs > 0 ? jobs : 1))"
 }
 if [ -n "${TEST_E2E_JOBS:-}" ]; then
   case "$TEST_E2E_JOBS" in *[!0-9]*|'') fail_usage "TEST_E2E_JOBS must be a positive integer" ;; esac
@@ -242,16 +208,9 @@ if [ -n "${TEST_E2E_JOBS:-}" ]; then
   E2E_JOBS=$TEST_E2E_JOBS
   E2E_JOBS_SOURCE=env
 else
-  # The e2e fan-out degree stays at the detected CPU count (at least 1).
-  # Measured on a 6-CPU / 19 GiB host under real host load: 4 jobs gave
-  # 68-72 s with 0-1 failures, 6 jobs 46-54 s with 2-5 failures and 8 jobs
-  # 37-40 s with 4-5 failures — the extra containers starve PocketBase's
-  # provisioning step past its 15 s deadline (500 provisioning_failed), so a
-  # higher default buys seconds by making the suite flaky. Proof is the
-  # constraint: the degree is capped at the detected cores, and the memory
-  # guard (detect_mem_jobs) only lowers it on a small-RAM host.
-  # TEST_E2E_JOBS overrides outright.
-  E2E_JOBS=$(detect_cpu_jobs)
+  E2E_JOBS=$test_cpus
+  # Scheduled tests spend most of each minute asleep in isolated containers.
+  if [ "$SUITE" = slow ]; then E2E_JOBS=$((2 * test_cpus)); fi
   mem_jobs=$(detect_mem_jobs)
   [ "$mem_jobs" -lt "$E2E_JOBS" ] && E2E_JOBS=$mem_jobs
   E2E_JOBS_SOURCE=detected
@@ -286,26 +245,27 @@ if [ -n "${TEST_RUST_BIN_JOBS:-}" ]; then
 else
   RUST_BIN_JOBS=$(( $(detect_cpu_jobs) / 2 ))
   [ "$RUST_BIN_JOBS" -ge 1 ] || RUST_BIN_JOBS=1
-  [ "$RUST_BIN_JOBS" -le 4 ] || RUST_BIN_JOBS=4
+
 fi
 if [ -n "${TEST_RUST_TEST_THREADS:-}" ]; then
   case "$TEST_RUST_TEST_THREADS" in *[!0-9]*|'') fail_usage "TEST_RUST_TEST_THREADS must be a positive integer" ;; esac
   [ "$TEST_RUST_TEST_THREADS" -ge 1 ] || fail_usage "TEST_RUST_TEST_THREADS must be at least 1"
   RUST_TEST_THREADS=$TEST_RUST_TEST_THREADS
 else
-  RUST_TEST_THREADS=$(( $(detect_cpu_jobs) / 4 ))
+  RUST_TEST_THREADS=$(( test_cpus / RUST_BIN_JOBS ))
   [ "$RUST_TEST_THREADS" -ge 1 ] || RUST_TEST_THREADS=1
 fi
 
-HOST_MEM_KB=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || true)
-[ -n "$HOST_MEM_KB" ] || HOST_MEM_KB=unknown
-
-RUN_ID="$(date -u +%Y%m%dT%H%M%S)-$$"
-RUN_DIR="$LOG_ROOT/run-$RUN_ID"
+export TEST_E2E_JOBS=$E2E_JOBS
+export TEST_E2E_MB=${TEST_E2E_MB:-$((test_ram/2/E2E_JOBS))}
+mkdir -p "$LOG_ROOT"
+RUN_DIR=$(mktemp -d "$LOG_ROOT/run-$(date -u +%Y%m%dT%H%M%S)-$$-XXXXXX")
+RUN_ID=${RUN_DIR##*/run-}
 RAW_LOG="$RUN_DIR/raw.log"
-mkdir -p "$RUN_DIR/detail"
+mkdir -p "$RUN_DIR/detail" "$RUN_DIR/timeline"
 # The newest run is linked immediately, so even a killed run is inspectable.
-ln -sfn "$(basename "$RUN_DIR")" "$LOG_ROOT/latest"
+ln -s "$(basename "$RUN_DIR")" "$RUN_DIR/latest"
+mv -Tf "$RUN_DIR/latest" "$LOG_ROOT/latest"
 
 GIT_SHA=$(git rev-parse HEAD 2>/dev/null || echo unknown)
 GIT_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)
@@ -319,13 +279,26 @@ if [ -n "$(git status --porcelain 2>/dev/null)" ]; then GIT_DIRTY=yes; fi
   echo "git_branch=$GIT_BRANCH"
   echo "git_dirty=$GIT_DIRTY"
   echo "host_arch=$(uname -m)"
+  echo "rust_image=$rust_image"
+  echo "scratch_mb=${TEST_SCRATCH_MB:-auto}"
+  echo "python=$(python3 -V)"
+  echo "docker=$(docker --version 2>/dev/null || echo unavailable)"
   echo "kernel=$(uname -r)"
   echo "command=scripts/test.sh suite=$SUITE exact=$EXACT filters=${FILTER[*]:-}"
   echo "suites=${SUITE}"
   echo "timeout_per_suite_s=$TIMEOUT_S"
   echo "parallel=$PARALLEL"
   echo "host_cpus=$(detect_cpu_jobs)"
-  echo "host_mem_kb=$HOST_MEM_KB"
+  echo "host_mem_kb=$((test_ram*1024))"
+  echo "ui_jobs=${TEST_UI_JOBS:-$test_cpus}"
+  echo "ui_mb=${TEST_UI_MB:-$((test_ram/8))}"
+  echo "browser_mb=${TEST_BROWSER_MB:-$((test_ram/4))}"
+  echo "ready_jobs=${TEST_READY_JOBS:-$test_cpus}"
+  echo "rust_mb=${TEST_RUST_MB:-$((test_ram/4))}"
+  echo "contract_mb=${TEST_CONTRACT_MB:-$((test_ram/8))}"
+  echo "e2e_mb=$TEST_E2E_MB"
+  echo "browser_lanes=${BROWSER_LANES:-http https clientip}"
+  echo "tmpfs=${TEST_TMPFS:-1}"
   echo "e2e_jobs=$E2E_JOBS"
   echo "e2e_jobs_source=$E2E_JOBS_SOURCE"
   echo "cargo_jobs=$CARGO_JOBS"
@@ -336,6 +309,12 @@ if [ -n "$(git status --porcelain 2>/dev/null)" ]; then GIT_DIRTY=yes; fi
 
 wall_s() { awk -v s="$1" -v e="$2" 'BEGIN{printf "%.2f", e-s}'; }
 
+capture() {
+  local lane=$1
+  shift
+  "$@" 2>&1 | python3 scripts/test_stream.py "$RUN_START" "$RUN_DIR/timeline/$lane.log"
+}
+
 run_one_to() {
   # run_one_to <suite-name> <outfile> <command...>: run one suite bounded by
   # TEST_TIMEOUT, bracketing its output in the @@ markers in <outfile>.
@@ -344,7 +323,7 @@ run_one_to() {
   local name=$1 out=$2; shift 2
   printf '@@SUITE-BEGIN@@ %s\n' "$name" >> "$out"
   local start=$EPOCHREALTIME rc=0
-  timeout -k 30s "${TIMEOUT_S}s" "$@" >> "$out" 2>&1 || rc=$?
+  capture "$name" timeout -k 30s "${TIMEOUT_S}s" "$@" >> "$out" 2>&1 || rc=$?
   local wall; wall=$(wall_s "$start" "$EPOCHREALTIME")
   if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
     printf '@@TIMEOUT@@ %s killed after %ss; check for leftover containers (docker ps)\n' \
@@ -354,114 +333,47 @@ run_one_to() {
 }
 
 run_rust_lane_parallel() {
-  # run_rust_lane_parallel <outfile>: run the whole Rust suite (`cargo test
-  # --locked`, no filter) as one @@ rust segment, but execute the test
-  # binaries cargo built concurrently instead of one serial cargo run.
-  #
-  # Why: cargo test runs one integration binary after another and libtest's
-  # --test-threads only parallelises tests inside a binary. The suite's slow
-  # units are one test per binary (api 4 s, notifications 11 s, phase3 6 s,
-  # the unit binary 2.7 s), so serial cargo costs their sum (~84 s) on any
-  # core count. Each binary's tests already isolate themselves (a fresh
-  # tempfile::tempdir per test, or std::env::temp_dir), so overlapping
-  # binaries that cargo would otherwise run back-to-back is safe.
-  #
-  # Compilation is still cargo's single entry point through scripts/cargo.sh
-  # (`cargo test --no-run`), so the build output, the locked resolution and
-  # clippy/fmt are unchanged. The raw.log layout is the libtest text cargo
-  # prints for the same binaries (a `Running <exe>` line and the binary's own
-  # output, in cargo's crate order, with a final aggregate `test result:`
-  # line so the parser's engine-total check sees the same totals).
-  #
-  # RUST_BIN_JOBS (env, default CARGO_JOBS) bounds the binaries in flight;
-  # RUST_TEST_THREADS (env, default 2) is libtest's --test-threads value.
-  local out=$1
+  local out=$1 start=$EPOCHREALTIME fragdir build_rc=0
   printf '@@SUITE-BEGIN@@ rust\n' >> "$out"
-  local start=$EPOCHREALTIME
-  local no_run_out build_rc=0
-  no_run_out=$(mktemp "$RUN_DIR/rust-norun.XXXXXX")
-  timeout -k 30s "${TIMEOUT_S}s" scripts/cargo.sh test --locked --no-run > "$no_run_out" 2>&1 || build_rc=$?
-  cat "$no_run_out" >> "$out"
-  rm -f "$no_run_out"
+  fragdir=$(mktemp -d "$RUN_DIR/rust-frag.XXXXXX")
+  # A single locked build produces both diagnostics and the complete plan.
+  capture cargo timeout -k 30s "${TIMEOUT_S}s" scripts/cargo.sh test --locked --no-run \
+    --message-format=json-render-diagnostics | python3 scripts/test_plan.py "$fragdir/plan" >> "$out" 2>&1 || build_rc=$?
+  if [ "$build_rc" -eq 0 ]; then
+    capture rust timeout -k 30s "$(( TIMEOUT_S * $(wc -l < "$fragdir/plan") ))s" \
+      docker run --rm --network none "${limits[@]}" "${scratch[@]}" --user "$(id -u):$(id -g)" -e TZ=UTC \
+      -v "$PWD:/work:ro" -v "$fragdir:/report" -w /work "$rust_image" \
+      bash scripts/test_rust.sh "$RUST_BIN_JOBS" "$RUST_TEST_THREADS" "$TIMEOUT_S" >> "$out" 2>&1 || build_rc=$?
+  fi
   if [ "$build_rc" -ne 0 ]; then
     printf '@@SUITE-END@@ rust rc=%s wall=%s\n' "$build_rc" "$(wall_s "$start" "$EPOCHREALTIME")" >> "$out"
     return 0
   fi
-  # The binaries and their run order: the unit binary first, then the
-  # integration binaries in cargo's crate order (alphabetical).
-  local plan
-  local rust_suffix=""
-  plan=$(timeout -k 30s "${TIMEOUT_S}s" scripts/cargo.sh test --locked --no-run --message-format=json 2>/dev/null \
-    | TARGET_DIR="$PWD/target" python3 -c 'import json,os,sys
-seen=[]
-for line in sys.stdin:
-    try: m=json.loads(line)
-    except Exception: continue
-    if m.get("reason")=="compiler-artifact" and m.get("profile",{}).get("test") and m.get("executable"):
-        name=m.get("target",{}).get("name","")
-        args=m.get("profile",{}).get("test_args") or []
-        # cargo ran inside the Rust image and named /work/target/...; the
-        # same file is the checkout target dir on this host (scripts/cargo.sh
-        # bind-mounts the checkout at /work).
-        exe=m["executable"]
-        i=exe.find("/target/")
-        if i >= 0:
-            exe=os.environ["TARGET_DIR"] + exe[i+len("/target"):]
-        if os.path.isabs(exe) and os.access(exe, os.X_OK):
-            key=(0 if name=="platform_gateway" else 1, name)
-            seen.append((key, name, exe, " ".join(args)))
-for _, name, exe, args in sorted(seen):
-    print(f"{name}\t{exe}\t{args}")' )
-  if [ -z "$plan" ]; then
-    # Fall back to cargo itself when the JSON build did not name binaries.
-    local wall_rc=0
-    timeout -k 30s "${TIMEOUT_S}s" scripts/cargo.sh test --locked -- --test-threads="$RUST_TEST_THREADS" >> "$out" 2>&1 || wall_rc=$?
-    printf '@@SUITE-END@@ rust rc=%s wall=%s\n' "$wall_rc" "$(wall_s "$start" "$EPOCHREALTIME")" >> "$out"
-    return 0
-  fi
-  local fragdir; fragdir=$(mktemp -d "$RUN_DIR/rust-frag.XXXXXX")
-  : > "$fragdir/totals"
-  local i=0 name exe test_args
-  while IFS=$'\t' read -r name exe test_args; do
-    [ -n "$exe" ] || continue
-    i=$((i + 1))
-    (
-      set +e
-      local targs=()
-      [ -n "$test_args" ] && IFS=' ' read -r -a targs <<< "$test_args"
-      # A "Running" line is printed now so a crash before libtest's own
-      # "running N tests" line is still bracketed as that binary. The
-      # binary's own output follows verbatim.
-      printf '     Running %s (%s)\n' "$name" "$exe" > "$fragdir/$(printf '%03d' $i)"
-      # TZ=UTC: the host timezone is part of the suite's input (cron
-      # schedules are read in it; scripts/cargo.sh's image has no
-      # /etc/localtime so it always read UTC). Run the binaries the same way
-      # so the suite is independent of the reviewing host's clock settings.
-      TZ=UTC timeout -k 10s "${TIMEOUT_S}s" "$exe" "${targs[@]}" --test-threads="$RUST_TEST_THREADS" \
-        >> "$fragdir/$(printf '%03d' $i)" 2>&1
-      echo $? > "$fragdir/$(printf '%03d' $i).rc"
-    ) &
-    if [ "$i" -ge "$RUST_BIN_JOBS" ]; then wait -n || true; fi
-  done <<< "$plan"
-  wait
+  local name exe
   local agg_rc=0 n=0 totals_pass=0 totals_fail=0 totals_ign=0
-  while IFS=$'\t' read -r name exe test_args; do
+  while read -r name exe; do
     [ -n "$exe" ] || continue
     n=$((n + 1))
-    local f; f=$(printf '%s/%03d' "$fragdir" "$n")
-    cat "$f" >> "$out" 2>/dev/null || true
-    printf '\n' >> "$out"
+    local f="$fragdir/$n"
+    printf '     Running %s (%s)\n' "$name" "$exe" >> "$out"
+    : > "$f"
+    if [ -f "$f.lines" ]; then
+      awk -v start="$RUN_START" '{printf "%012.6f %s\n", $1-start, substr($0,index($0," ")+1)}' \
+        "$f.lines" > "$RUN_DIR/timeline/rust-$name.log"
+      cut -d' ' -f2- "$f.lines" > "$f"
+      cat "$f" >> "$out"
+    fi
     local brc=1; [ -f "$f.rc" ] && brc=$(cat "$f.rc")
     [ "$agg_rc" -eq 0 ] && agg_rc=$brc
     # Sum each binary's libtest result line for the aggregate line below.
     awk '/^test result: / { p=$4; f=$6; i=$8; print p, f, i }' "$f" 2>/dev/null >> "$fragdir/totals"
-  done <<< "$plan"
+  done < "$fragdir/plan"
   totals_pass=$(awk '{p+=$1} END{print p+0}' "$fragdir/totals")
   totals_fail=$(awk '{f+=$2} END{print f+0}' "$fragdir/totals")
   totals_ign=$(awk '{i+=$3} END{print i+0}' "$fragdir/totals")
   printf 'test result: %s. %s passed; %s failed; %s ignored;\n' \
     "$([ "$totals_fail" -eq 0 ] && echo ok || echo FAILED)" "$totals_pass" "$totals_fail" "$totals_ign" >> "$out"
-  rm -rf -- "$fragdir"
+  if [ "$agg_rc" -eq 0 ]; then rm -rf -- "$fragdir"; fi
   printf '@@SUITE-END@@ rust rc=%s wall=%s\n' "$agg_rc" "$(wall_s "$start" "$EPOCHREALTIME")" >> "$out"
 }
 run_one() {
@@ -499,7 +411,7 @@ run_one() {
 # minute-aligned tests (a new wall-clock test cannot land in the default run
 # by accident, nor a slow test be promoted out of the tier unnoticed).
 E2E_GROUPS_SLOW=(phase4-scheduled-reconcile backups-scheduled phase4-scheduled-gated phase4-scheduled-timezone phase4-scheduled-close backups-restore phase4-scheduled-monitor phase4-scheduled-native-log phase4-scheduled-default)
-E2E_GROUPS_FAST=(backups-restic-recovery phase3-rest backups-restic-identity phase10 gateway-pb2 notifications-delivery phase4-memory platform gateway-rest phase5 phase3-eviction releases-interrupted phase4-egress releases-rest runtimes launcher hostnames mail clientaddress stockcompat backups-rest dashboard notifications-rest)
+E2E_GROUPS_FAST=(runtimes-cron backups-restic-recovery phase3-rest runtimes-rest backups-restic-identity phase10 gateway-pb2 notifications-delivery phase4-memory platform gateway-rest phase5 phase3-eviction releases-interrupted phase4-egress releases-rest launcher hostnames mail clientaddress stockcompat backups-rest dashboard notifications-rest)
 E2E_GROUPS_ALL=("${E2E_GROUPS_SLOW[@]}" "${E2E_GROUPS_FAST[@]}")
 
 run_e2e_to() {
@@ -514,11 +426,19 @@ run_e2e_to() {
   local out=$1; shift
   local groups=("$@")
   [ "${#groups[@]}" -gt 0 ] || groups=("${E2E_GROUPS_FAST[@]}")
+  # Each output path belongs to exactly one selected shard.
+  local -A selected=()
+  local g
+  for g in "${groups[@]}"; do
+    [[ "$g" =~ ^[a-zA-Z0-9_-]+$ ]] || fail_usage "invalid group $g"
+    [ -z "${selected[$g]:-}" ] || fail_usage "duplicate group $g"
+    selected[$g]=1
+  done
   local jobs=$E2E_JOBS
   [ "$jobs" -le "${#groups[@]}" ] || jobs=${#groups[@]}
   printf '@@SUITE-BEGIN@@ e2e\n' >> "$out"
   local start=$EPOCHREALTIME build_rc=0
-  E2E_BUILD_ONLY=1 timeout -k 30s "${TIMEOUT_S}s" scripts/e2e.sh >> "$out" 2>&1 || build_rc=$?
+  E2E_IMAGE_FILE="$RUN_DIR/image" E2E_BUILD_ONLY=1 capture image timeout -k 30s "${TIMEOUT_S}s" scripts/e2e.sh >> "$out" 2>&1 || build_rc=$?
   # Signal "build finished" so the cargo lane (full runs) can start
   # overlapping the fan-out below without overlapping the build itself.
   if [ "$build_rc" -eq 0 ] && [ -n "${E2E_BUILD_DONE_FLAG:-}" ]; then
@@ -529,9 +449,10 @@ run_e2e_to() {
     return 0
   fi
   local fragdir; fragdir=$(mktemp -d "$RUN_DIR/e2e-frag.XXXXXX")
-  local running=0 g
+  local running=0
   for g in "${groups[@]}"; do
-    ( E2E_SKIP_BUILD=1 timeout -k 30s "${TIMEOUT_S}s" scripts/e2e.sh "$g" \
+    ( set +e
+      E2E_IMAGE_ID="$(<"$RUN_DIR/image")" E2E_SKIP_BUILD=1 capture "e2e-$g" timeout -k 30s "${TIMEOUT_S}s" scripts/e2e.sh "$g" \
         > "$fragdir/$g.log" 2>&1; echo $? > "$fragdir/$g.rc" ) &
     running=$((running + 1))
     if [ "$running" -ge "$jobs" ]; then wait -n || true; running=$((running - 1)); fi
@@ -550,7 +471,7 @@ run_e2e_to() {
     printf '@@TIMEOUT@@ e2e killed after %ss; check for leftover containers (docker ps)\n' "$TIMEOUT_S" >> "$out"
   fi
   printf '@@SUITE-END@@ e2e rc=%s wall=%s\n' "$agg_rc" "$(wall_s "$start" "$EPOCHREALTIME")" >> "$out"
-  rm -rf -- "$fragdir"
+  if [ "$agg_rc" -eq 0 ]; then rm -rf -- "$fragdir"; fi
 }
 
 run_parallel_phases() {
@@ -582,8 +503,9 @@ run_parallel_phases() {
   run_one_to contract "$fragdir/contract.log" scripts/check.sh &
   pid_contract=$!
   (
-    while [ ! -e "$E2E_BUILD_DONE_FLAG" ] && kill -0 "$pid_e2e" 2>/dev/null; do
-      sleep 0.2
+    deadline=$((SECONDS + TIMEOUT_S + 30))
+    while [ ! -e "$E2E_BUILD_DONE_FLAG" ] && kill -0 "$pid_e2e" 2>/dev/null && (( SECONDS < deadline )); do
+      sleep 0.05
     done
     run_one_to fmt "$fragdir/fmt.log" scripts/cargo.sh fmt --all --check
     CARGO_BUILD_JOBS=$CARGO_JOBS run_one_to clippy "$fragdir/clippy.log" scripts/cargo.sh clippy --locked --all-targets -- -D warnings
@@ -614,13 +536,26 @@ run_suites() {
     run_one clippy scripts/cargo.sh clippy --locked --all-targets -- -D warnings
   fi
   case "$SUITE" in
+    ui)
+      test_limits "${TEST_UI_MB:-$((test_ram/8))}"
+      run_one ui docker run --rm --network none "${limits[@]}" "${scratch[@]}" \
+        --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
+        -e "JOBS=${TEST_UI_JOBS:-$test_cpus}" \
+        node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f \
+        sh -ec 'node -v
+          node --check src/dashboard/api.js
+          node --check src/dashboard/app.js
+          node --test --test-reporter=spec --test-concurrency="$JOBS" tests/ui/*.test.cjs'
+      ;;
+    browser)
+      EVIDENCE_DIR="${EVIDENCE_DIR:-$RUN_DIR/browser}" run_one browser scripts/browser-test.sh --run-lanes ;;
     all|rust)
       if [ "$EXACT" -eq 1 ]; then
-        run_one rust scripts/cargo.sh test --locked "${FILTER[@]}" -- --exact --test-threads="$RUST_TEST_THREADS"
+        TEST_LIBTEST_TIME=1 run_one rust scripts/cargo.sh test --locked "${FILTER[@]}" -- --exact -Z unstable-options --report-time --test-threads="$RUST_TEST_THREADS"
       elif [ "${#FILTER[@]}" -gt 0 ]; then
-        run_one rust scripts/cargo.sh test --locked "${FILTER[@]}" -- --test-threads="$RUST_TEST_THREADS"
+        TEST_LIBTEST_TIME=1 run_one rust scripts/cargo.sh test --locked "${FILTER[@]}" -- -Z unstable-options --report-time --test-threads="$RUST_TEST_THREADS"
       elif [ -n "${TEST_RUST_BIN_JOBS:-}" ] && [ "${TEST_RUST_BIN_JOBS:-1}" -eq 1 ]; then
-        run_one rust scripts/cargo.sh test --locked -- --test-threads="$RUST_TEST_THREADS"
+        TEST_LIBTEST_TIME=1 run_one rust scripts/cargo.sh test --locked -- -Z unstable-options --report-time --test-threads="$RUST_TEST_THREADS"
       else
         run_rust_lane_parallel "$RAW_LOG"
       fi ;;

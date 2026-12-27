@@ -16,3 +16,6 @@
 !build/arm64/
 !build/arm64/runtimes/
 !build/arm64/runtimes/**
+
+**/__pycache__/
+**/*.pyc
