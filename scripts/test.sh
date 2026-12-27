@@ -437,6 +437,7 @@ run_e2e_to() {
   [ "$jobs" -le "${#groups[@]}" ] || jobs=${#groups[@]}
   printf '@@SUITE-BEGIN@@ e2e\n' >> "$out"
   local start=$EPOCHREALTIME build_rc=0
+  trap 'release_test_image "$RUN_DIR/image"' EXIT
   E2E_IMAGE_FILE="$RUN_DIR/image" E2E_BUILD_ONLY=1 capture image timeout -k 30s "${TIMEOUT_S}s" scripts/e2e.sh >> "$out" 2>&1 || build_rc=$?
   # Signal "build finished" so the cargo lane (full runs) can start
   # overlapping the fan-out below without overlapping the build itself.

@@ -18,3 +18,11 @@ test_limits() {
     *) echo "TEST_TMPFS must be 0 or 1" >&2; exit 2 ;;
   esac
 }
+
+release_test_image() {
+  local tag
+  [ -s "$1" ] || return 0
+  read -r tag < "$1" || return 0
+  [[ $tag =~ ^platform-test-run:[0-9a-f-]{36}$ ]] || return 0
+  docker image rm --no-prune "$tag" >/dev/null
+}

@@ -47,11 +47,12 @@ cleanup() {
   docker volume rm -f "$VOLUME" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
 }
-trap cleanup EXIT
+image_file=$(mktemp "$EVIDENCE_DIR/image.XXXXXXXX")
+trap 'cleanup; release_test_image "$image_file"' EXIT
 
 echo "building test image (cached unless inputs changed)…"
-E2E_BUILD_ONLY=1 E2E_IMAGE_FILE="$EVIDENCE_DIR/image" scripts/e2e.sh
-IMAGE=$(<"$EVIDENCE_DIR/image")
+E2E_BUILD_ONLY=1 E2E_IMAGE_FILE="$image_file" scripts/e2e.sh
+IMAGE=$(<"$image_file")
 
 # Naming constants come from the binary itself, never from literals here.
 names=$(docker run --rm --entrypoint /usr/local/bin/gateway "$IMAGE" names)

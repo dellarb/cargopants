@@ -46,17 +46,28 @@ if [ "${1:-}" = "--platform" ]; then platform=(--platform "$2"); arch="${2#linux
 # a missing or mismatched one.
 if [ -n "${E2E_IMAGE_ID:-}" ]; then
   tag=$E2E_IMAGE_ID
-elif [ "${E2E_SKIP_BUILD:-0}" != 1 ] || [ -z "$(docker images -q "$tag")" ]; then
+else
   mkdir -p build
   exec 9>"$PWD/build/.e2e-build.lock"
   if command -v flock >/dev/null 2>&1; then flock 9; fi
-  tag=$(docker build -q "${platform[@]}" --target test -t "$tag" .)
+  if [ "${E2E_SKIP_BUILD:-0}" != 1 ] || [ -z "$(docker images -q "$tag")" ]; then
+    docker build -q "${platform[@]}" --target test -t "$tag" . >/dev/null
+  fi
+  # A later build can discard an untagged image even while a container
+  # still uses it. Keep a private tag until the last queued shard exits.
+  if [ -n "${E2E_IMAGE_FILE:-}" ] || [ "${E2E_BUILD_ONLY:-0}" != 1 ]; then
+    private="platform-test-run:$(cat /proc/sys/kernel/random/uuid)"
+    docker tag "$tag" "$private"
+    tag=$private
+    if [ "${E2E_BUILD_ONLY:-0}" = 1 ]; then
+      printf '%s\n' "$tag" > "$E2E_IMAGE_FILE"
+    else
+      trap 'docker image rm --no-prune "$private" >/dev/null' EXIT
+    fi
+  fi
   exec 9>&-
 fi
-if [ "${E2E_BUILD_ONLY:-0}" = 1 ]; then
-  if [ -n "${E2E_IMAGE_FILE:-}" ]; then docker image inspect -f '{{.Id}}' "$tag" > "$E2E_IMAGE_FILE"; fi
-  exit 0
-fi
+[ "${E2E_BUILD_ONLY:-0}" = 1 ] && exit 0
 extra=()
 test_mount() {
   if [ "${TEST_TMPFS:-1}" = 1 ]; then
@@ -75,7 +86,7 @@ if [ -n "${E2E_CADDY_BIN:-}" ]; then extra+=(-v "$E2E_CADDY_BIN:/usr/local/bin/e
 if [ -n "${E2E_EXTRA:-}" ]; then read -r -a more <<<"$E2E_EXTRA"; extra+=("${more[@]}"); fi
 if [ "${E2E_NO_LANDLOCK:-0}" = 1 ]; then extra+=(--security-opt "seccomp=$PWD/scripts/seccomp-no-landlock.json" -e E2E_NO_LANDLOCK=1); fi
 if [ -n "${E2E_ISOLATION:-}" ]; then extra+=(-e "E2E_ISOLATION=$E2E_ISOLATION"); fi
-docker run --rm "${limits[@]}" "${platform[@]}" --init --read-only --network none --user 0:0 --cap-drop ALL \
+docker run --pull=never --rm "${limits[@]}" "${platform[@]}" --init --read-only --network none --user 0:0 --cap-drop ALL \
   --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add KILL --cap-add SETGID \
   --cap-add SETPCAP --cap-add SETUID \
   --security-opt no-new-privileges:true --pids-limit 2048 \
