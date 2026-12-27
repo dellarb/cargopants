@@ -62,7 +62,8 @@ test_mount() {
   if [ "${TEST_TMPFS:-1}" = 1 ]; then
     extra+=(--tmpfs "$1:exec,nosuid,nodev,uid=0,gid=0,mode=0711,size=${TEST_SCRATCH_MB:-${limits[1]%m}}m")
   else
-    extra+=(-v "$1")
+    # Avoid copying the image's private 0700 /data into the parent of worker trees.
+    extra+=(--mount "type=volume,dst=$1,volume-nocopy")
   fi
 }
 test_mount /data
