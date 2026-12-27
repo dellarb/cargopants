@@ -85,7 +85,7 @@ fn go_string<'a>(src: &mut &'a [u8]) -> Option<&'a [u8]> {
     }
     None
 }
-fn go_module(data: &[u8], version: &str) -> Option<()> {
+fn go_module(data: &[u8]) -> Option<&str> {
     let magic = b"\xff Go buildinf:";
     let pos = (0..data.len().min(65536))
         .step_by(16)
@@ -97,7 +97,11 @@ fn go_module(data: &[u8], version: &str) -> Option<()> {
     let mut rest = &data[pos + 32..];
     go_string(&mut rest)?;
     let modules = go_string(&mut rest)?;
-    let text = std::str::from_utf8(modules.get(16..modules.len().checked_sub(16)?)?).ok()?;
+    std::str::from_utf8(modules.get(16..modules.len().checked_sub(16)?)?).ok()
+}
+
+/// Why the build information does not match, in words the packager can act on.
+fn check_module(text: &str, version: &str) -> Result<()> {
     let mut found = false;
     let mut lines = text.lines().peekable();
     while let Some(line) = lines.next() {
@@ -108,16 +112,26 @@ fn go_module(data: &[u8], version: &str) -> Option<()> {
                 Some("ganigeorgiev.com/pocketbase/pocketbase" | "github.com/pocketbase/pocketbase")
             )
         {
-            if found
-                || fields.next()?.strip_prefix('v')? != version
-                || lines.peek().is_some_and(|l| l.starts_with("=>\t"))
-            {
-                return None;
-            }
+            ensure!(!found, "the runtime lists the PocketBase module twice");
+            ensure!(
+                !lines.peek().is_some_and(|l| l.starts_with("=>\t")),
+                "the runtime replaces the PocketBase module; build with the upstream module"
+            );
+            let built = fields.next().and_then(|v| v.strip_prefix('v'));
+            ensure!(
+                built == Some(version),
+                "the runtime was built with PocketBase {}, but the manifest declares {version}",
+                built.unwrap_or("of an unknown version")
+            );
             found = true;
         }
     }
-    (found && text.lines().any(|l| l == "build\tGOOS=linux")).then_some(())
+    ensure!(found, "the runtime does not include the PocketBase module");
+    ensure!(
+        text.lines().any(|l| l == "build\tGOOS=linux"),
+        "the runtime was not built with GOOS=linux"
+    );
+    Ok(())
 }
 
 fn validate(bytes: &[u8], a: &Artifact, version: &str) -> Result<()> {
@@ -139,7 +153,7 @@ fn validate(bytes: &[u8], a: &Artifact, version: &str) -> Result<()> {
             && bytes.starts_with(b"\x7fELF\x02\x01\x01")
             && matches!(bytes[7], 0 | 3)
             && bytes[16..20] == [2, 0, machine, 0],
-        "expected a static Linux {arch} ELF executable"
+        "expected a static Linux {arch} ELF executable (build with CGO_ENABLED=0 GOOS=linux GOARCH={arch})"
     );
     let word = |s: &[u8]| u64::from_le_bytes(s[..8].try_into().unwrap());
     let entry = word(&bytes[24..]);
@@ -154,10 +168,13 @@ fn validate(bytes: &[u8], a: &Artifact, version: &str) -> Result<()> {
         .and_then(|s| s.get(..count * 56))
         .context("truncated program headers")?;
     let mut executable = false;
-    let mut module = false;
+    let mut module = None;
     for p in table.chunks_exact(56) {
         let kind = u32::from_le_bytes(p[..4].try_into()?);
-        ensure!(!matches!(kind, 2 | 3), "dynamic runtimes are unsupported");
+        ensure!(
+            !matches!(kind, 2 | 3),
+            "dynamic runtimes are unsupported (build with CGO_ENABLED=0)"
+        );
         if kind != 1 {
             continue;
         }
@@ -170,15 +187,15 @@ fn validate(bytes: &[u8], a: &Artifact, version: &str) -> Result<()> {
         if p[4] & 1 != 0 && entry.checked_sub(word(&p[16..])).is_some_and(|v| v < len) {
             executable = true;
         }
-        if p[4] & 3 == 2 && go_module(segment, version).is_some() {
-            module = true;
+        if p[4] & 3 == 2 {
+            module = module.or_else(|| go_module(segment));
         }
     }
-    ensure!(
-        executable && module,
-        "missing or incompatible PocketBase Go build information"
-    );
-    Ok(())
+    ensure!(executable, "the runtime has no executable entry point");
+    check_module(
+        module.context("the runtime has no Go build information")?,
+        version,
+    )
 }
 
 fn read(root: &Path, m: &Manifest) -> Result<Vec<u8>> {
@@ -321,13 +338,17 @@ mod tests {
     #[test]
     fn custom_module_requires_exact_unreplaced_dependency() {
         let dep = "dep\tganigeorgiev.com/pocketbase/pocketbase\tv0.43.1\th1:abc";
+        let check = |blob: &[u8], version| {
+            check_module(go_module(blob).context("no build information")?, version)
+        };
+        let why = |lines: &str, version| check(&info(lines), version).unwrap_err().to_string();
         let valid = info(dep);
-        assert!(go_module(&valid, "0.43.1").is_some());
-        assert!(go_module(&valid, "0.42.0").is_none());
-        assert!(go_module(&info(&format!("{dep}\n=>\t./fork")), "0.43.1").is_none());
-        assert!(go_module(&info("dep\texample.com/random\tv0.43.1"), "0.43.1").is_none());
+        assert!(check(&valid, "0.43.1").is_ok());
+        assert!(why(dep, "0.42.0").contains("built with PocketBase 0.43.1"));
+        assert!(why(&format!("{dep}\n=>\t./fork"), "0.43.1").contains("replaces"));
+        assert!(why("dep\texample.com/random\tv0.43.1", "0.43.1").contains("does not include"));
         for len in 0..valid.len() {
-            assert!(go_module(&valid[..len], "0.43.1").is_none());
+            assert!(check(&valid[..len], "0.43.1").is_err());
         }
     }
 }

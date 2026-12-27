@@ -1153,7 +1153,9 @@ impl Platform {
             )
             .await
             .map_err(|_| {
-                anyhow::anyhow!("custom PocketBase migration or superuser probe failed")
+                anyhow::anyhow!(
+                    "custom PocketBase migration or superuser probe failed: `migrate up` on an empty database with no app variables must succeed, with jsvm registered for --hooksDir (the packaging preflight shows the binary's output)"
+                )
             })?;
             let root = dir.join("empty");
             for name in crate::release::NATIVE_DIRS {
@@ -1182,7 +1184,9 @@ impl Platform {
                     &opts,
                 )
                 .await
-                .map_err(|_| anyhow::anyhow!("custom PocketBase readiness probe failed"))?;
+                .map_err(|e| {
+                    anyhow::anyhow!("custom PocketBase readiness probe failed: {}", e.message)
+                })?;
             let check = timeout(
                 Duration::from_secs(8),
                 crate::custom::round_trip(self, rt.port, email, &password),

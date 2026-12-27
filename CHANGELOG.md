@@ -9,6 +9,9 @@ first release is tagged.
 
 ## V1 candidate (decisions D1–D144)
 
+- **Custom Go apps are easier to package.** `examples/custom-runtime/` has a one-file adapter for an
+  existing PocketBase app, a packaging script that preflights the build the way activation does, and
+  a guide to setting up the first administrator. A rejected runtime now says which check failed.
 - **Host timezone (D144).** A new host setting picks the zone backup schedules run in and the
   dashboard shows times in. Unset keeps the server's zone, as before.
 - **A smaller gateway.** The binary is built for size and links one TLS library instead of two, which

@@ -191,6 +191,9 @@ curl -fsS -H 'Host: manage.example.com' http://127.0.0.1:8080/api/v1/info
 
 ## Custom PocketBase releases
 
+To package your own PocketBase Go app, follow the
+[custom runtime guide](../../examples/custom-runtime/README.md). The host side:
+
 1. Set `APPS_CUSTOM_RUNTIME=true` in the host environment and recreate the
    container with the same data mount. It must permit execution.
 2. Review the app's keys. Upload Releases can supply arbitrary native code and

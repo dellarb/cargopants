@@ -903,5 +903,7 @@ independently of the record policy. Files and relations use native admin.
 For an app with `custom_runtime_allowed`, an ordinary release may include
 `pb_runtime/pocketbase` and the manifest's `runtime` declaration (D135).
 Upload stages the binary. Deploy runs it. See the production guide for
-host opt-in, artifact requirements and recovery. Only a host admin changes the
+host opt-in, artifact requirements and recovery, and
+`examples/custom-runtime/` in the platform source for a Go adapter and
+packaging script. Only a host admin changes the
 switches (`PUT /api/v1/apps/{id}/custom-runtime`).
