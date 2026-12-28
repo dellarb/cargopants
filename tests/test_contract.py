@@ -233,17 +233,19 @@ class ComposeNativeBootstrap(unittest.TestCase):
 
     def test_readme_quickstart_is_the_bare_path(self):
         """The README snippet is the whole file a newcomer writes: image on
-        `latest`, port on loopback, ./data, and nothing else. Plain HTTP
-        is the gateway default (D128); the hardening flags and COOKIE_SECURE
-        live in compose.yaml and docs/install.md."""
+        `latest`, the port published on all interfaces, a MANAGEMENT_KEY to
+        generate, and ./data. Plain HTTP is the gateway default (D128); the
+        hardening flags and COOKIE_SECURE live in compose.yaml and
+        docs/install.md."""
         import re
         import yaml
         readme = (cc.ROOT / "README.md").read_text()
         block = re.search(r"```yaml\n(.*?)```", readme, re.S).group(1)
         service = yaml.safe_load(block)["services"]["cargopants"]
-        self.assertNotIn("environment", service, "D139: nothing to configure")
+        key = service["environment"]["MANAGEMENT_KEY"]
+        self.assertIn("openssl rand -hex 32", key, "D139: how to generate the key")
         self.assertEqual(service["image"], "ghcr.io/dellarb/cargopants:latest")
-        self.assertEqual(service["ports"], ["127.0.0.1:8080:8080"])
+        self.assertEqual(service["ports"], ["8080:8080"])
         self.assertEqual(service["volumes"], ["./data:/data"])
         for line in ("cap_drop", "cap_add", "security_opt", "user:", "COOKIE_SECURE"):
             self.assertNotIn(line, block)

@@ -22,7 +22,7 @@ when an entire decision retires. Resolve conflicting rules in the affected recor
   [D43](#d43--the-client-address-stock-pocketbase-is-given-i12), [D132](#d132--compose-trusts-the-proxy-on-its-own-host-amends-d28)
 
 - [Keys, permissions and sessions](#keys-permissions-and-sessions)
-  [D139](#d139--a-first-run-with-nothing-to-configure-amends-d3-d45-d128), [D3](#d3--first-key-and-the-lockout-rule), [D45](#d45--a-configured-management-key-applied-on-every-start), [D122](#d122--migrating-the-first-key-and-compose-setup)
+  [D139](#d139--a-first-run-with-nothing-to-configure-amends-d3-d45-d128), [D150](#d150--the-dashboard-flags-an-unset-management-hostname-extends-d139), [D3](#d3--first-key-and-the-lockout-rule), [D45](#d45--a-configured-management-key-applied-on-every-start), [D122](#d122--migrating-the-first-key-and-compose-setup)
   [D128](#d128--plain-http-cookie-default-a-hardened-compose-sets-cookie_securetrue), [D10](#d10--dashboard-sessions-csrf-and-tls), [D4](#d4--keys-format-storage-expiry-and-management-authority), [D5](#d5--scope-enforcement)
   [D127](#d127--trusted-app-keys), [D60](#d60--one-credential-for-an-explicit-set-of-apps), [D61](#d61--discovery-reports-a-single-app-keys-effective-permissions), [D64](#d64--app-set-keys-may-be-issued-app-management-duties)
   [D85](#d85--upload-and-deploy-are-independent), [D65](#d65--one-keys-token-can-be-rotated-in-place-and-a-revoke-can-rotate), [D67](#d67--a-live-keys-settings-can-be-edited-in-place-without-a-new-token), [D63](#d63--a-dead-key-row-can-be-deleted-and-the-dashboard-keeps-stubs-out-of-the-way)
@@ -540,7 +540,8 @@ live service was touched.
 
 - **Hostname.** `MANAGEMENT_HOST` defaults to `manage.localhost`. Browsers resolve every
   `.localhost` name to the machine they run on, so the dashboard and each `<id>.manage.localhost`
-  work with no DNS and no hosts file. A server sets its own name.
+  work with no DNS and no hosts file. A server sets its own name. `GET /api/v1/host/settings`
+  reports that default in use as `management_host_defaulted` (D150).
 - **Key.** When no key was ever registered and `MANAGEMENT_KEY` is unset, the gateway registers a
   random host key named `first-run` and prints it once, after its listeners are bound. It is an
   ordinary host key: only its hash is stored, it can be revoked or rotated, and none is generated
@@ -563,6 +564,18 @@ live service was touched.
   page; other clients keep the JSON error. Statuses are unchanged. The page names neither the product
   nor the management host.
 - **Agent guide.** `/SKILL.md` is the normal deploy only. The rest moved to `/SKILL-reference.md`.
+
+### D150 — The dashboard flags an unset management hostname (extends D139)
+
+`MANAGEMENT_HOST` is operator environment only: no endpoint or dashboard control changes it,
+and a new value takes effect at the next start. To make an unset one visible, `GET
+/api/v1/host/settings` (and the `PATCH` response) carries two read-only fields beside
+`custom_runtimes_available`: `management_host`, the hostname this start serves, and
+`management_host_defaulted`, true when the variable was unset or empty and the D139 default is
+in use. Both come from the process configuration, not the database, and are not accepted in a
+`PATCH` (`400 bad_request`). While `management_host_defaulted` is true the signed-in dashboard
+shows a red banner on every view naming the setting and saying to restart; it is not
+dismissible, because there is nothing in the UI to change it to.
 
 ### D3 — First key and the lockout rule
 

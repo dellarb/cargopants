@@ -1308,10 +1308,13 @@ async fn skill_reference(State(p): State<Arc<Platform>>) -> Response {
 
 // ---------------------------------------------------------------- host settings
 
-fn settings_json(s: &db::HostSettings, custom_gate: bool) -> Value {
+/// D150: the two read-only fields come from the process configuration, not the database.
+fn settings_json(s: &db::HostSettings, custom_gate: bool, cfg: &crate::config::Config) -> Value {
     json!({
         "custom_runtimes_available": custom_gate,
         "allow_custom_runtimes": custom_gate && s.allow_custom_runtimes,
+        "management_host": cfg.management_host,
+        "management_host_defaulted": cfg.management_host_defaulted,
         "application_defaults": {
             "egress": s.application_defaults.egress,
             "lan_egress": s.application_defaults.lan_egress,
@@ -1340,6 +1343,7 @@ async fn get_host_settings(State(p): State<Arc<Platform>>) -> Result<Response, A
     Ok(ok(settings_json(
         &p.db.run(|c| db::host_settings(c)).await?,
         p.custom_gate(),
+        &p.cfg,
     )))
 }
 
@@ -1571,7 +1575,7 @@ async fn patch_host_settings(
                 if let Some(allow) = custom {
                     apply_custom_switch(&p, allow).await?;
                 }
-                Ok(ok(settings_json(&s, p.custom_gate())))
+                Ok(ok(settings_json(&s, p.custom_gate(), &p.cfg)))
             }
             Err(db::SettingsError::HostnameConflict(conflicts)) => Err(ApiError::new(
                 StatusCode::CONFLICT,

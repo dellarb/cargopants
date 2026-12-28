@@ -21,30 +21,20 @@ services:
   cargopants:
     image: ghcr.io/dellarb/cargopants:latest
     ports:
-      - "127.0.0.1:8080:8080"
+      - "8080:8080"
+    environment:
+      MANAGEMENT_KEY: "<generate one with: openssl rand -hex 32>"
     volumes:
       - ./data:/data
 ```
 
-Start it. On the first start Cargo Pants prints a sign-in key once, for the dashboard:
-
 ```sh
-docker compose up -d
-docker compose logs
-```
-
-Open http://[yourhost]:8080, paste the key and click **Try the sample** or **Connect an agent** and hand the prompt to your favorite coding harness with a description of your app.
-
-To sign in with your own key instead, create a `.env` next to `compose.yaml` with a random value of
-32 to 256 printable characters without spaces, then start again:
-
-```sh
-printf 'MANAGEMENT_KEY=%s\n' "$(openssl rand -hex 32)" > .env
 docker compose up -d
 ```
 
-That key is applied on every start. It is never printed to the log, and a new value replaces the
-old sign-in key on the next start. See [credentials](docs/reference/credentials.md#the-management-api-key-applied-on-every-start).
+Open http://manage.localhost:8080 (or http://yourhost:8080), paste your `MANAGEMENT_KEY` and click **Try the sample** or **Connect an agent** and hand the prompt to your favorite coding harness with a description of your app.
+
+`MANAGEMENT_KEY` is applied on every start and is never printed to the log; a new value replaces the old sign-in key on the next start. Leave it out and the container still starts, printing a one-time key in its log. See [credentials](docs/reference/credentials.md#the-management-api-key-applied-on-every-start).
 
 Ready for real names and HTTPS? See [Install on a server](docs/install.md).
 

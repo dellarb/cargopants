@@ -191,6 +191,17 @@ async fn dashboard_assets_cover_every_planned_flow_without_persisting_credential
         lower.contains("/api/v1/host/notifications/test"),
         "test endpoint wired"
     );
+    // D150: the unset-management-host banner hook and its settings field.
+    for needle in [
+        "management_host_defaulted",
+        "MANAGEMENT_HOST is not set",
+        "host-banner",
+    ] {
+        assert!(
+            both.contains(needle) || js.contains(needle),
+            "dashboard is missing the D150 banner hook: {needle}"
+        );
+    }
     // D66: the LAN egress toggle is labelled, states the trust increase, and is
     // disabled while its parent setting (ordinary egress) is off.
     for needle in [

@@ -21,6 +21,8 @@ pub struct Config {
     /// `None` = shared mode: the management host is served on the main listener.
     pub management_listen: Option<SocketAddr>,
     pub management_host: String,
+    /// D150: `MANAGEMENT_HOST` was unset or empty, so the D139 default is in use.
+    pub management_host_defaulted: bool,
     /// D122: `RETIRED_KEY_VAR` is still set.
     pub retired_key_name: bool,
     /// D45: a standalone host key taken from the environment on every start, not a
@@ -127,9 +129,9 @@ impl Config {
         };
         // D139: browsers resolve every `.localhost` name to this machine, apps included, so
         // a trial needs no DNS and no hosts file.
-        let management_host = get("MANAGEMENT_HOST")
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| DEFAULT_MANAGEMENT_HOST.into());
+        let supplied_host = get("MANAGEMENT_HOST").filter(|v| !v.is_empty());
+        let management_host_defaulted = supplied_host.is_none();
+        let management_host = supplied_host.unwrap_or_else(|| DEFAULT_MANAGEMENT_HOST.into());
         let management_host = validate::normalise_fqdn(&management_host)
             .map_err(|e| anyhow::anyhow!("{}: {e}", var_name("MANAGEMENT_HOST")))?;
         // D122: the name this key had before `MANAGEMENT_KEY` replaced it. Only its presence
@@ -194,6 +196,7 @@ impl Config {
             listen,
             management_listen,
             management_host,
+            management_host_defaulted,
             retired_key_name,
             management_key,
             encryption_key,
@@ -366,15 +369,16 @@ mod tests {
     #[test]
     fn management_host_defaults_to_this_machine_and_is_normalised() {
         for none in [vec![], env(&[("MANAGEMENT_HOST", "")])] {
-            assert_eq!(
-                Config::from_pairs(&none).unwrap().management_host,
-                DEFAULT_MANAGEMENT_HOST
-            );
+            let c = Config::from_pairs(&none).unwrap();
+            assert_eq!(c.management_host, DEFAULT_MANAGEMENT_HOST);
+            assert!(c.management_host_defaulted, "D150: the default is flagged");
         }
         let mut v = env(&[("MANAGEMENT_HOST", "Manage.Example.Test.")]);
-        assert_eq!(
-            Config::from_pairs(&v).unwrap().management_host,
-            "manage.example.test"
+        let c = Config::from_pairs(&v).unwrap();
+        assert_eq!(c.management_host, "manage.example.test");
+        assert!(
+            !c.management_host_defaulted,
+            "a supplied host is not flagged"
         );
         v = env(&[("MANAGEMENT_HOST", "localhost")]);
         assert!(

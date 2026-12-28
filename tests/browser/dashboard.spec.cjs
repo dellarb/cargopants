@@ -243,6 +243,8 @@ async function main() {
     await page.locator("#caller-summary").filter({ hasText: "host key" }).waitFor();
     assert.equal(await page.locator(".stats").count(), 0, "no summary strip on Apps home");
     assert.doesNotMatch(await page.locator("body").innerText(), /Running workers/);
+    // D150: all lanes set MANAGEMENT_HOST, so the unset-host banner stays hidden.
+    assert.equal(await page.locator("#host-banner .alert").count(), 0, "no banner when MANAGEMENT_HOST is set");
     await assertNoPersistentCredentials();
     await page.screenshot({ path: path.join(evidenceDir, "apps-desktop.png") });
   });

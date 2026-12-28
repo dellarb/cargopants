@@ -2568,6 +2568,63 @@ async fn a_launcher_controlled_row_from_an_older_version_is_never_passed_to_a_wo
 }
 
 #[tokio::test]
+async fn host_settings_reports_the_default_management_host_as_defaulted() {
+    use platform_gateway::config::{Config, DEFAULT_MANAGEMENT_HOST};
+    // D150: MANAGEMENT_HOST unset -> manage.localhost, flagged as defaulted.
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config::from_pairs(&[
+        ("DATA_DIR".to_string(), dir.path().display().to_string()),
+        ("LISTEN".to_string(), "127.0.0.1:0".to_string()),
+        ("MANAGEMENT_KEY".to_string(), BOOTSTRAP.to_string()),
+    ])
+    .unwrap();
+    assert!(cfg.management_host_defaulted);
+    seed_runtimes(dir.path());
+    let p = platform_gateway::startup::build(
+        cfg,
+        paths(dir.path()),
+        std::sync::Arc::new(FakeProvisioner::default()),
+    )
+    .await
+    .unwrap();
+    let router = <Harness>::shared_router(&p);
+    let req = axum::http::Request::builder()
+        .method("GET")
+        .uri("/api/v1/host/settings")
+        .header("host", DEFAULT_MANAGEMENT_HOST)
+        .header("authorization", format!("Bearer {BOOTSTRAP}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let resp = tower::ServiceExt::oneshot(router.clone(), req)
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let b: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(b["management_host"], DEFAULT_MANAGEMENT_HOST);
+    assert_eq!(b["management_host_defaulted"], true);
+    // The two fields are read-only: a PATCH naming one is refused.
+    for field in ["management_host", "management_host_defaulted"] {
+        let req = axum::http::Request::builder()
+            .method("PATCH")
+            .uri("/api/v1/host/settings")
+            .header("host", DEFAULT_MANAGEMENT_HOST)
+            .header("authorization", format!("Bearer {BOOTSTRAP}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                serde_json::json!({ field: "x" }).to_string(),
+            ))
+            .unwrap();
+        let resp = tower::ServiceExt::oneshot(router.clone(), req)
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{field}");
+    }
+}
+
+#[tokio::test]
 async fn host_settings_persist_and_move_hostnames_atomically() {
     let h = Harness::new().await;
     let t = "/api/v1/host/settings";
@@ -2578,6 +2635,7 @@ async fn host_settings_persist_and_move_hostnames_atomically() {
         json!({"application_defaults": {"egress": true, "lan_egress": false, "admin_ui": false, "managed_access": true, "mode": "on-demand", "idle_timeout": 300, "exec_timeout": 30, "storage_allowance": "unlimited", "memory_limit": "unlimited"}, "base_domain": null, "max_active_workers": null, "storage_floor_bytes": 268435456u64,
                "request_body_max_bytes": 134217728u64, "log_max_bytes": 20971520u64, "log_max_age_days": 14, "scheduled_jobs_may_sleep": false, "timezone": null,
                "custom_runtimes_available": false, "allow_custom_runtimes": false,
+               "management_host": "manage.example.test", "management_host_defaulted": false,
                "unknown_app_redirect_url": null, "unknown_host_redirect_url": null})
     );
     assert_eq!(
@@ -2626,6 +2684,7 @@ async fn host_settings_persist_and_move_hostnames_atomically() {
             json!({"application_defaults": {"egress": true, "lan_egress": false, "admin_ui": true, "managed_access": true, "mode": "on-demand", "idle_timeout": 300, "exec_timeout": 30, "storage_allowance": "unlimited", "memory_limit": "unlimited"}, "base_domain": "new.test", "max_active_workers": 3, "storage_floor_bytes": 268435456u64,
                    "request_body_max_bytes": 134217728u64, "log_max_bytes": 20971520u64, "log_max_age_days": 14, "scheduled_jobs_may_sleep": false, "timezone": null,
                "custom_runtimes_available": false, "allow_custom_runtimes": false,
+               "management_host": "manage.example.test", "management_host_defaulted": false,
                "unknown_app_redirect_url": null, "unknown_host_redirect_url": null})
         )
     );

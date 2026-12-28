@@ -3983,7 +3983,7 @@ components:
             session_expires_at: {type: string, format: date-time, description: "Only for `via: session`: the absolute end of the session."}
     HostSettings:
       type: object
-      required: [application_defaults, base_domain, max_active_workers, storage_floor_bytes, request_body_max_bytes, log_max_bytes, log_max_age_days, scheduled_jobs_may_sleep, timezone, unknown_app_redirect_url, unknown_host_redirect_url, custom_runtimes_available, allow_custom_runtimes]
+      required: [application_defaults, base_domain, max_active_workers, storage_floor_bytes, request_body_max_bytes, log_max_bytes, log_max_age_days, scheduled_jobs_may_sleep, timezone, unknown_app_redirect_url, unknown_host_redirect_url, custom_runtimes_available, allow_custom_runtimes, management_host, management_host_defaulted]
       properties:
         application_defaults:
           type: object
@@ -4008,6 +4008,8 @@ components:
         timezone: {type: [string, "null"], description: "D144. The IANA zone (for example `Australia/Sydney`) backup schedule crons are read in and the dashboard shows times in. Null (default): the server's own zone (`TZ`, else UTC). Changing it restarts each schedule from now, so none runs early. PocketBase app cron jobs are not affected. Applies live."}
         custom_runtimes_available: {type: boolean, description: "D135: APPS_CUSTOM_RUNTIME is true and apps have their own identities. False makes the host switch read-only."}
         allow_custom_runtimes: {type: boolean, description: "D135: the effective host switch; on by default when available, false when not. An admin's off persists across restarts."}
+        management_host: {type: string, readOnly: true, description: "D150: the management hostname this start serves (D139 default `manage.localhost` when `MANAGEMENT_HOST` is unset). Read-only, from the process environment."}
+        management_host_defaulted: {type: boolean, readOnly: true, description: "D150: true when `MANAGEMENT_HOST` was unset or empty and the D139 default is in use; the dashboard then shows a red banner on every view."}
         unknown_app_redirect_url: {type: [string, "null"], description: "D88. Where a request for a name under the app base (the effective base of D51) that no app serves is redirected: a fixed absolute http(s) URL, answered `302` with `Cache-Control: no-store`; the request path and query are not carried. Null (default): the generic `404 unknown_host`. An app being deleted counts as unrouted. Applies live."}
         unknown_host_redirect_url: {type: [string, "null"], description: "D88. The same for any other host no app serves (not under the app base, and not the management hostname). Null (default): `404 unknown_host`. Applies live."}
     HostSettingsPatch:

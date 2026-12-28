@@ -22,6 +22,9 @@
     booting: true,
     productName: null,
     caller: null,
+    // D150: GET /api/v1/host/settings answers for a host key; null until it does.
+    hostDefaulted: null,
+    managementHost: null,
     // Set by the Releases tab while it is on screen: uploads a dropped set of files.
     dropUpload: null,
   };
@@ -858,6 +861,34 @@
       if (active) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     });
+    renderHostBanner();
+    loadHostBanner();
+  }
+
+  /* D150: MANAGEMENT_HOST is operator environment only, so a host running on the
+     D139 default is worth a banner on every view. It comes from the settings API
+     (host callers only) and is not dismissible: nothing in the UI can change it. */
+  async function loadHostBanner() {
+    if (!state.authenticated || state.hostDefaulted !== null) return;
+    try {
+      var settings = await transport.request("/api/v1/host/settings");
+      if (!state.authenticated) return;
+      state.hostDefaulted = !!settings.management_host_defaulted;
+      state.managementHost = settings.management_host || null;
+    } catch (err) {
+      return; // a failed read (e.g. an app key) leaves no banner
+    }
+    renderHostBanner();
+  }
+
+  function renderHostBanner() {
+    var slot = document.getElementById("host-banner");
+    if (!slot) return;
+    while (slot.firstChild) slot.removeChild(slot.firstChild);
+    if (!state.authenticated || !state.hostDefaulted) return;
+    var host = state.managementHost || "manage.localhost";
+    slot.appendChild(alertBox("error", "MANAGEMENT_HOST is not set",
+      "The dashboard is served on " + host + " and apps use that name too. Set MANAGEMENT_HOST in your container environment and restart to use your own name."));
   }
 
   /* D84: the image's PocketBase catalogue (oldest first) and the default for new apps. */
@@ -891,6 +922,8 @@
     }
     state.authenticated = false;
     state.caller = null;
+    state.hostDefaulted = null;
+    state.managementHost = null;
     updateShell();
     // Avoid a hashchange rerender that would immediately erase a logout warning.
     if (location.hash !== "#/apps" && location.hash !== "") history.replaceState(null, "", "#/apps");

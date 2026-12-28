@@ -7900,7 +7900,9 @@
           "unknown_app_redirect_url",
           "unknown_host_redirect_url",
           "custom_runtimes_available",
-          "allow_custom_runtimes"
+          "allow_custom_runtimes",
+          "management_host",
+          "management_host_defaulted"
         ],
         "properties": {
           "application_defaults": {
@@ -8017,6 +8019,16 @@
           "allow_custom_runtimes": {
             "type": "boolean",
             "description": "D135: the effective host switch; on by default when available, false when not. An admin's off persists across restarts."
+          },
+          "management_host": {
+            "type": "string",
+            "readOnly": true,
+            "description": "D150: the management hostname this start serves (D139 default `manage.localhost` when `MANAGEMENT_HOST` is unset). Read-only, from the process environment."
+          },
+          "management_host_defaulted": {
+            "type": "boolean",
+            "readOnly": true,
+            "description": "D150: true when `MANAGEMENT_HOST` was unset or empty and the D139 default is in use; the dashboard then shows a red banner on every view."
           },
           "unknown_app_redirect_url": {
             "type": [
