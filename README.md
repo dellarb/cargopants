@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/brand/marketing/readme-banner.svg" alt="Cargo Pants: a pocket for every app"></p>
+<p align="center"><img src="docs/brand/marketing/readme-banner.png" alt="Cargo Pants hosts multiple PocketBase apps in one Docker container. A coding agent deploys a bookings app."></p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/status-in%20development-orange.svg" alt="In development">
