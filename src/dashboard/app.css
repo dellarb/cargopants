@@ -1197,6 +1197,7 @@ pre.agent-instructions {
 .row-actions { white-space: nowrap; text-align: right; }
 .row-actions .button + .button { margin-left: 0.35rem; }
 .modal-wide { max-width: 34rem; max-height: 90vh; overflow-y: auto; }
+.modal:has(.repository-list) { max-width: 46rem; }
 
 /* --- App sections --- */
 .card-head { margin-bottom: 0.875rem; }

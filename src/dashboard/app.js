@@ -3003,11 +3003,9 @@
     return storage === "remote_restic" ? "Remote Restic" : "Local ZIP";
   }
 
-  function repositoryCard(offset) {
+  function openRepositoryDialog(offset) {
     var slot = el("div", { class: "stack" });
     var refresh = el("button", { class: "button small", type: "button" }, "Refresh snapshots");
-    var card = el("div", { class: "card" },
-      el("div", { class: "row card-head" }, el("h2", null, "Repository snapshots"), refresh), slot);
 
     function section(title, groups, current) {
       var body = el("div", { class: "stack" }, el("h3", null, title));
@@ -3045,13 +3043,13 @@
           if (!groups.has(row.app_uuid)) groups.set(row.app_uuid, []);
           groups.get(row.app_uuid).push(row);
         });
-        slot.replaceChildren(section("Current applications", current, true), section("Other applications", other, false));
+        slot.replaceChildren(section("Other applications", other, false), section("Current applications", current, true));
       } catch (err) { slot.replaceChildren(errorAlert(err)); }
       finally { setBusy(refresh, false); }
     }
     refresh.addEventListener("click", reload);
+    infoDialog("Recover from repository", [el("div", { class: "stack repository-list" }, el("div", { class: "row" }, refresh), slot)]);
     reload();
-    return card;
   }
 
   /* D83: the two host-wide backup settings in one dialog, opened from the Backups
@@ -3185,8 +3183,6 @@
     wrap.appendChild(alertSlot);
 
     var destination = loaded[3];
-    if (destination.configured) wrap.appendChild(repositoryCard(schedulesBody.utc_offset_seconds));
-
     /* ----- Scheduled backups ----- */
     var schedCard = el("div", { class: "card" });
     var settingsBtn = el("button", { type: "button", class: "button small" }, "Backup settings");
@@ -3339,6 +3335,11 @@
     typeFilter.setAttribute("aria-label", "Filter by type");
     var total = el("span", { class: "count muted small" });
     histCard.appendChild(el("div", { class: "row card-head" }, el("h2", null, "Backup history"), el("div", { class: "card-head-actions" }, total)));
+    if (destination.configured) {
+      var recoverBtn = el("button", { type: "button", class: "button small" }, "Recover from repository…");
+      recoverBtn.addEventListener("click", function () { openRepositoryDialog(schedulesBody.utc_offset_seconds); });
+      histCard.querySelector(".card-head-actions").appendChild(recoverBtn);
+    }
     histCard.appendChild(el("div", { class: "toolbar" }, appFilter, typeFilter));
     var histSlot = el("div", null);
     histCard.appendChild(histSlot);

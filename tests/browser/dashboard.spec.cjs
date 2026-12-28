@@ -1594,7 +1594,10 @@ async function main() {
     await dialog.getByLabel(/^Repository password/).fill("browser-recovery-synthetic");
     await dialog.getByRole("button", { name: "Save settings" }).click();
     await dialog.waitFor({ state: "detached" });
-    await page.getByRole("heading", { name: "Other applications" }).waitFor();
+    const recoverFromRepository = page.getByRole("button", { name: "Recover from repository…" });
+    await recoverFromRepository.click();
+    await dialog.getByRole("heading", { name: "Other applications" }).waitFor();
+    await dialog.getByRole("button", { name: "Close" }).click();
     await page.goto(baseUrl + "/#/apps/notes?tab=backups");
     await page.getByRole("button", { name: "Create backup" }).click();
     await dialog.getByRole("button", { name: "Create backup" }).click();
@@ -1613,7 +1616,8 @@ async function main() {
     assert.match(await remote.innerText(), /Manual/);
     assert.match(await remote.locator("td").nth(3).innerText(), /^Remote Restic$/);
     assert.match(await rows.filter({ hasText: "Local ZIP" }).first().innerText(), /Scheduled/);
-    await page.getByRole("heading", { name: "Current applications" }).waitFor();
+    await recoverFromRepository.click();
+    await dialog.getByRole("heading", { name: "Current applications" }).waitFor();
     await page.locator("summary").filter({ hasText: "notes · 1 snapshot" }).click();
     const group = page.locator("details[open]").filter({ hasText: "notes · 1 snapshot" });
     assert.match(await group.innerText(), /https:\/\/manage\.example\.test/);
@@ -1622,11 +1626,15 @@ async function main() {
       await page.setViewportSize({ width, height: 800 });
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     }
+    await page.screenshot({ path: path.join(evidenceDir, "repository-dialog.png") });
+    await dialog.getByRole("button", { name: "Close" }).click();
     await page.screenshot({ path: path.join(evidenceDir, "mixed-backups.png"), fullPage: true });
     const download = page.waitForEvent("download");
     await remote.getByRole("button", { name: "Download" }).click();
     assert.equal(await (await download).failure(), null);
-    await page.getByRole("button", { name: "Recover app…" }).click();
+    await recoverFromRepository.click();
+    await dialog.locator("summary").filter({ hasText: "notes · 1 snapshot" }).click();
+    await dialog.getByRole("button", { name: "Recover app…" }).click();
     await dialog.getByRole("combobox", { name: "Snapshot", exact: true }).waitFor();
     assert.match(await dialog.getByRole("combobox", { name: "Snapshot", exact: true }).innerText(), /notes/);
     await dialog.getByPlaceholder(/optional new ID/).fill("notes-recovered");

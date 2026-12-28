@@ -129,7 +129,7 @@ ZIPs but leaves remote snapshots available for independent recovery.
 ### Application identity and repository history (D112)
 
 Each installation assigns a unique, immutable UUID to every app. Under
-**Backups → Repository snapshots**, expand **Current applications** to
+**Backups → Recover from repository**, expand **Current applications** to
 manage recorded backups or **Other applications** to recover an unlinked
 snapshot. Expand a group to compare capture dates and originating hosts.
 Matching uses only the UUID. Reusing an ID leaves old snapshots unlinked.
@@ -153,7 +153,7 @@ start without a parent and still benefit from repository deduplication.
 1. Start a clean installation with a supported runtime and set its base domain.
    Keep recovery isolated from production traffic and external integrations.
 2. Enter the saved connection and repository password under **Backups →
-   Backup settings**. Expand an app under **Other applications** and choose **Recover app** to read tagged snapshots
+   Backup settings**. Open **Recover from repository**, expand an app under **Other applications** and choose **Recover app** to read tagged snapshots
    directly from the repository. No old platform database, host key, history
    row or snapshot ID is needed.
 3. Select the app and time. Import with data and variables selected for a full
