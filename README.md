@@ -25,13 +25,26 @@ services:
     volumes:
       - ./data:/data
 ```
-Start it and save the sign-in key printed once in the log.
+
+Start it. On the first start Cargo Pants prints a sign-in key once, for the dashboard:
 
 ```sh
 docker compose up -d
+docker compose logs
 ```
 
 Open http://[yourhost]:8080, paste the key and click **Try the sample** or **Connect an agent** and hand the prompt to your favorite coding harness with a description of your app.
+
+To sign in with your own key instead, create a `.env` next to `compose.yaml` with a random value of
+32 to 256 printable characters without spaces, then start again:
+
+```sh
+printf 'MANAGEMENT_KEY=%s\n' "$(openssl rand -hex 32)" > .env
+docker compose up -d
+```
+
+That key is applied on every start. It is never printed to the log, and a new value replaces the
+old sign-in key on the next start. See [credentials](docs/reference/credentials.md#the-management-api-key-applied-on-every-start).
 
 Ready for real names and HTTPS? See [Install on a server](docs/install.md).
 
@@ -51,6 +64,9 @@ The first deploy asks for your server, app key and app.
 
 Keep your host key private. Give each agent an [app key](docs/reference/credentials.md)
 with only the [permissions](docs/reference/permissions.md) it needs. Deployed code can access app data.
+
+In the dashboard, **Connect an agent** or **New app → Hand it to an agent** makes such a key and a
+prompt to paste. An agent that brings its own token can create one under **Keys**.
 
 ## Docs
 
