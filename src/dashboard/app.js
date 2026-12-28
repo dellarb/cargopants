@@ -3383,10 +3383,23 @@
     });
     controls.appendChild(field("Type " + app.id + " to confirm", typed));
     controls.appendChild(el("div", { class: "row" }, deleteBtn));
-    deleteBtn.addEventListener("click", function () {
+    deleteBtn.addEventListener("click", async function () {
+      // D149: name the keys that go with the app. Only a host caller may list keys.
+      var keyNote = "Any key used only for this app will also be deleted.";
+      if (isHostCaller()) {
+        try {
+          var listed = await transport.request("/api/v1/keys?app=" + encodeURIComponent(app.id));
+          var names = api.keysDeletedWithApp(listed.keys, app.id, Date.now()).map(function (key) { return key.name; });
+          keyNote = !names.length ? ""
+            : (names.length === 1 ? "The key " : "The keys ") + names.join(", ") + " will also be deleted.";
+        } catch (err) {
+          // Keep the general sentence; the delete itself reports its own errors.
+        }
+      }
       confirmDialog({
         title: "Permanently delete " + app.id + "?",
-        body: el("div", null, el("p", null, "This permanently removes the app, its keys and all local backups. Only a copy saved elsewhere can be used for recovery.")) ,
+        body: el("div", null, el("p", null, "This permanently removes the app and all local backups. Only a copy saved elsewhere can be used for recovery."),
+          keyNote ? el("p", null, keyNote) : null),
         confirmLabel: "Delete permanently",
         danger: true,
         action: async function () {

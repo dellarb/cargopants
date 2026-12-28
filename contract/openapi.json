@@ -1334,7 +1334,7 @@
         ],
         "operationId": "deleteApp",
         "summary": "Permanently delete an app (exact ID confirmation, D16).",
-        "description": "`confirm` must equal the path ID byte-for-byte; a missing or different\nvalue is `422 confirmation_mismatch` and nothing is touched. The app is\nmarked `deleting` (its hostname answers 404 from then on), the worker\nis stopped, and the app directory is renamed aside. Deletion removes all local\nbackups for this app. Download an archive first to keep it. Rows and keys are\nremoved in one transaction, then the renamed directory is removed. A failure after the first step\nis `500 deletion_incomplete`; the rest is finished at the next start.\n\nAn app-set key (D64) may delete an app in its own scope when it was issued with\n`scope.app_management.delete_apps`; the same exact confirmation applies. An app outside\nits scope is `404 app_not_found`; without the duty, `403 forbidden_scope`. A deleted app\nleaves the key's set, which frees its slot under `max_apps`.\n",
+        "description": "`confirm` must equal the path ID byte-for-byte; a missing or different\nvalue is `422 confirmation_mismatch` and nothing is touched. The app is\nmarked `deleting` (its hostname answers 404 from then on), the worker\nis stopped, and the app directory is renamed aside. Deletion removes all local\nbackups for this app. Download an archive first to keep it. Rows and keys are\nremoved in one transaction (a single-app key, and an app-set key that reaches only\nthis app and lacks `create_apps`, D149; `keys_removed` counts both), then the renamed directory is removed. A failure after the first step\nis `500 deletion_incomplete`; the rest is finished at the next start.\n\nAn app-set key (D64) may delete an app in its own scope when it was issued with\n`scope.app_management.delete_apps`; the same exact confirmation applies. An app outside\nits scope is `404 app_not_found`; without the duty, `403 forbidden_scope`. A deleted app\nleaves the key's set, which frees its slot under `max_apps`; a calling key that is\nitself removed by the deletion (D149) stops authenticating.\n",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
@@ -7215,7 +7215,7 @@
             "$ref": "#/components/schemas/AppKeyPermissions"
           },
           "apps": {
-            "description": "Only with `type: apps`: distinct app IDs, each with its own permissions (an\nomitted object keeps the legacy Deploy bundle, an explicit empty object is a\ndeliberate no-duty entry). There is no fixed ceiling (D64). At least one app is\nrequired at creation unless `app_management.create_apps` is true. Deleting an app\nremoves its entry, so a returned list can shrink to empty — that key then reaches\nno app, except to create one if it holds that duty. Returned sorted by app ID.\n",
+            "description": "Only with `type: apps`: distinct app IDs, each with its own permissions (an\nomitted object keeps the legacy Deploy bundle, an explicit empty object is a\ndeliberate no-duty entry). There is no fixed ceiling (D64). At least one app is\nrequired at creation unless `app_management.create_apps` is true. Deleting an app\nremoves its entry; a key without `create_apps` whose list would become empty is\ndeleted with the app (D149). Returned sorted by app ID.\n",
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/KeyAppScope"

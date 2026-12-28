@@ -873,8 +873,7 @@ async fn app_set_keys_keep_each_app_duty_separate() {
         }
     }
 
-    // A key whose every app is gone keeps no authority and says so: an empty set, never a
-    // wider one (the contract allows the list to shrink to empty, not to grow).
+    // D149: a key whose every app is gone is deleted with the last one.
     let (s, _, b) = h
         .api(
             "DELETE",
@@ -885,12 +884,8 @@ async fn app_set_keys_keep_each_app_duty_separate() {
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{b}");
-    let (s, info) = h.get("/api/v1/info", "/api/v1/info", Some(&second)).await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(info["caller"]["scope"], json!({"type": "apps", "apps": []}));
-    let (s, list) = h.get("/api/v1/apps", "/api/v1/apps", Some(&second)).await;
-    assert_eq!(s, StatusCode::OK);
-    assert!(list["apps"].as_array().unwrap().is_empty(), "{list}");
+    let (s, b) = h.get("/api/v1/info", "/api/v1/info", Some(&second)).await;
+    assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "invalid_key"));
 }
 
 #[tokio::test]
@@ -4087,18 +4082,9 @@ async fn delete_needs_the_duty_and_lifecycle_follows_the_addressed_apps_deploy_g
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{b:?}");
-    // With its only app gone the key has no scope, so nothing is left to delete.
-    assert!(app_ids(&h, &del).await.is_empty());
-    let (s, _, b) = raw(
-        &router,
-        "DELETE",
-        MGMT,
-        "/api/v1/apps/alpha?confirm=alpha",
-        Some(&del),
-        None,
-    )
-    .await;
-    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "app_not_found"));
+    // D149: with its only app gone the key is deleted too.
+    let (s, _, b) = raw(&router, "GET", MGMT, "/api/v1/apps", Some(&del), None).await;
+    assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "invalid_key"));
 }
 
 /// D67: a live key's settings change in place, the token never does, and the shapes the

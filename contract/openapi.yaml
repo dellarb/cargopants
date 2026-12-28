@@ -806,13 +806,15 @@ paths:
         marked `deleting` (its hostname answers 404 from then on), the worker
         is stopped, and the app directory is renamed aside. Deletion removes all local
         backups for this app. Download an archive first to keep it. Rows and keys are
-        removed in one transaction, then the renamed directory is removed. A failure after the first step
+        removed in one transaction (a single-app key, and an app-set key that reaches only
+        this app and lacks `create_apps`, D149; `keys_removed` counts both), then the renamed directory is removed. A failure after the first step
         is `500 deletion_incomplete`; the rest is finished at the next start.
 
         An app-set key (D64) may delete an app in its own scope when it was issued with
         `scope.app_management.delete_apps`; the same exact confirmation applies. An app outside
         its scope is `404 app_not_found`; without the duty, `403 forbidden_scope`. A deleted app
-        leaves the key's set, which frees its slot under `max_apps`.
+        leaves the key's set, which frees its slot under `max_apps`; a calling key that is
+        itself removed by the deletion (D149) stops authenticating.
       x-status: implemented
       x-phase: 1
       x-scopes: [host, app]
@@ -3711,8 +3713,8 @@ components:
             omitted object keeps the legacy Deploy bundle, an explicit empty object is a
             deliberate no-duty entry). There is no fixed ceiling (D64). At least one app is
             required at creation unless `app_management.create_apps` is true. Deleting an app
-            removes its entry, so a returned list can shrink to empty — that key then reaches
-            no app, except to create one if it holds that duty. Returned sorted by app ID.
+            removes its entry; a key without `create_apps` whose list would become empty is
+            deleted with the app (D149). Returned sorted by app ID.
           type: array
           items: {$ref: "#/components/schemas/KeyAppScope"}
         app_management:

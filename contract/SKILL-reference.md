@@ -142,7 +142,8 @@ without the route's permission answers `403 forbidden_scope`; and permissions
 never combine across apps. Nothing is implied for apps created later unless the
 key created them. Revoke
 it with the usual `DELETE /api/v1/keys/{key_id}`. Deleting an app removes it
-from every set, and a later app that reuses the ID inherits nothing.
+from every set and deletes a key that reached only that app (unless it may
+create apps), and a later app that reuses the ID inherits nothing.
 
 To change what a key may do without changing its credential, call
 `PATCH /api/v1/keys/{key_id}` with a host key (D67): `name`, `expires_at`

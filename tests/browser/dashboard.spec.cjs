@@ -1698,10 +1698,21 @@ async function main() {
     assert.match(await page.locator(".danger-zone").innerText(), /deletes its local backups\. Download a copy first/);
     await typed.fill("notes-copy");
     assert.equal(await arm.isDisabled(), false);
+    // D149: the popup names the app's own key, with nothing to choose.
+    await page.route("**/api/v1/keys?app=notes-copy", (route) => route.fulfill({
+      json: { keys: [{ name: "copy agent", scope: { type: "apps", apps: [{ app: "notes-copy" }] } }] },
+    }));
     await arm.click();
     await page.locator(".modal").waitFor();
     assert.match(await page.locator(".modal").innerText(), /all local backups/);
+    assert.match(await page.locator(".modal").innerText(), /The key copy agent will also be deleted\./);
+    assert.equal(await page.locator(".modal input, .modal select").count(), 0);
+    await page.waitForTimeout(400); // let the dialog's fade-in finish before capturing
+    await page.screenshot({ path: path.join(evidenceDir, "delete-app-key.png") });
+    await page.unroute("**/api/v1/keys?app=notes-copy");
     await page.locator(".modal .button.danger").click();
+    // Wait for the post-delete redirect first: this tab has no rows, so the row check alone passes early.
+    await page.getByRole("heading", { name: "Apps", exact: true }).waitFor({ timeout: 30000 });
     await page.locator(".app-row").filter({ hasText: "notes-copy" }).waitFor({ state: "detached", timeout: 30000 });
     await assertNoPersistentCredentials();
   });

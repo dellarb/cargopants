@@ -66,6 +66,17 @@
     return Boolean(info && info.caller && info.caller.scope && info.caller.scope.type === "host");
   }
 
+  /* D149: the live keys that deleting `appId` removes, mirroring delete_app_rows. */
+  function keysDeletedWithApp(keys, appId, now) {
+    return (keys || []).filter(function (key) {
+      if (key.revoked_at || (key.expires_at && Date.parse(key.expires_at) <= now)) return false;
+      var scope = key.scope || {};
+      if (scope.type === "app") return scope.app === appId;
+      return scope.type === "apps" && (scope.apps || []).length === 1 && scope.apps[0].app === appId &&
+        !(scope.app_management && scope.app_management.create_apps);
+    });
+  }
+
   function isAppCaller(info) {
     // D60: both app-key shapes are app-scoped; neither may become a host session.
     var type = info && info.caller && info.caller.scope && info.caller.scope.type;
@@ -1141,6 +1152,7 @@
     createTransport: createTransport,
     isHostCaller: isHostCaller,
     isAppCaller: isAppCaller,
+    keysDeletedWithApp: keysDeletedWithApp,
     adminUiPolicyKind: adminUiPolicyKind,
     pocketBaseAdminLink: pocketBaseAdminLink,
     lifecycleActions: lifecycleActions,

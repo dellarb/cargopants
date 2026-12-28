@@ -768,3 +768,21 @@ test("a set host timezone shows and reads times in that zone, across daylight sa
   }
   assert.equal(api.formatHostTime("2026-01-15T00:00:00Z", 0), "15 Jan 2026, 00:00");
 });
+
+test("deleting an app names only the live keys that reach nothing else", () => {
+  const set = (name, apps, extra, create) => ({
+    name,
+    scope: { type: "apps", apps: apps.map((app) => ({ app })), app_management: create ? { create_apps: true } : undefined },
+    ...extra,
+  });
+  const keys = [
+    set("only", ["notes"]),
+    { name: "single", scope: { type: "app", app: "notes" } },
+    set("both", ["notes", "other"]),
+    set("maker", ["notes"], {}, true),
+    set("revoked", ["notes"], { revoked_at: "2000-01-01T00:00:00Z" }),
+    set("expired", ["notes"], { expires_at: "2000-01-01T00:00:00Z" }),
+    { name: "host", scope: { type: "host" } },
+  ];
+  assert.deepEqual(api.keysDeletedWithApp(keys, "notes", Date.now()).map((k) => k.name), ["only", "single"]);
+});

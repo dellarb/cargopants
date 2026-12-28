@@ -171,7 +171,9 @@ Rules an operator should know before handing one out:
   `expires_at` bounded for anything that runs unattended. A revoked or expired
   row can be deleted outright afterwards (`?purge=true`, D63); the dashboard
   keeps those rows in a collapsed list at the bottom of the keys page.
-- **Deleting an app removes it from every set** in the same transaction. If an
+- **Deleting an app removes it from every set** in the same transaction, and
+  deletes a key that reached only that app, unless it may create apps (D149).
+  The dashboard names those keys before you confirm. If an
   app with the same ID is created later it is a new identity: the old key does
   not regain access, and a fresh key must be issued. Delete or rotate the key
   when its app no longer needs an agent.

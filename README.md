@@ -21,7 +21,7 @@ services:
   cargopants:
     image: ghcr.io/dellarb/cargopants:latest
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     volumes:
       - ./data:/data
 ```

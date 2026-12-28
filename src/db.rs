@@ -2641,7 +2641,15 @@ pub fn mark_deleting(c: &Connection, id: &str) -> rusqlite::Result<bool> {
 /// D16 step 3: keys, variables and the app row in one transaction.
 pub fn delete_app_rows(c: &mut Connection, id: &str) -> rusqlite::Result<usize> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let keys = tx.execute("DELETE FROM keys WHERE app_id = ?1", [id])?;
+    // D149: also an app-set key that reaches only this app and cannot create apps. This
+    // runs before the app row goes, whose cascade would remove the scope rows it reads.
+    let keys = tx.execute(
+        "DELETE FROM keys WHERE app_id = ?1 OR (
+            id IN (SELECT key_id FROM key_app_scopes WHERE app_id = ?1)
+            AND id NOT IN (SELECT key_id FROM key_app_scopes WHERE app_id <> ?1)
+            AND id NOT IN (SELECT key_id FROM key_app_management WHERE can_create = 1))",
+        [id],
+    )?;
     tx.execute("DELETE FROM app_variables WHERE app_id = ?1", [id])?;
     tx.execute("DELETE FROM app_hostnames WHERE app_id = ?1", [id])?;
     tx.execute("DELETE FROM app_mail WHERE app_id = ?1", [id])?;
@@ -5359,6 +5367,51 @@ mod tests {
         );
         assert!(c.execute("INSERT INTO app_variables(app_id,name,value,secret,updated_at) VALUES('alpha','X','v',1,'t')", []).is_err());
         assert!(c.execute("INSERT INTO app_variables(app_id,name,value,sealed,secret,updated_at) VALUES('alpha','X','v',x'00',0,'t')", []).is_err());
+    }
+
+    #[test]
+    fn delete_removes_only_app_set_keys_that_have_nothing_left() {
+        let mut c = mem();
+        app(&mut c, "alpha");
+        app(&mut c, "bravo");
+        let keys: [(&str, &[&str], bool); 4] = [
+            ("k_only000000000000", &["alpha"], false),
+            ("k_both000000000000", &["alpha", "bravo"], false),
+            ("k_maker00000000000", &["alpha"], true),
+            ("k_empty00000000000", &[], false),
+        ];
+        for (id, apps, create) in keys {
+            let mut k = host_key(id, id, None);
+            k.scope_type = "apps".into();
+            insert_key(&mut c, &k).unwrap();
+            for app in apps {
+                c.execute(
+                    "INSERT INTO key_app_scopes(key_id,app_id,permissions) VALUES(?1,?2,1)",
+                    [id, app],
+                )
+                .unwrap();
+            }
+            c.execute(
+                "INSERT INTO key_app_management(key_id,can_create,can_delete) VALUES(?1,?2,1)",
+                params![id, create],
+            )
+            .unwrap();
+        }
+        assert_eq!(delete_app_rows(&mut c, "alpha").unwrap(), 1);
+        let mut left: Vec<_> = list_keys(&c, None)
+            .unwrap()
+            .into_iter()
+            .map(|k| k.id)
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "k_both000000000000",
+                "k_empty00000000000",
+                "k_maker00000000000"
+            ]
+        );
     }
 
     #[test]

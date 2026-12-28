@@ -26,7 +26,7 @@ when an entire decision retires. Resolve conflicting rules in the affected recor
   [D128](#d128--plain-http-cookie-default-a-hardened-compose-sets-cookie_securetrue), [D10](#d10--dashboard-sessions-csrf-and-tls), [D4](#d4--keys-format-storage-expiry-and-management-authority), [D5](#d5--scope-enforcement)
   [D127](#d127--trusted-app-keys), [D60](#d60--one-credential-for-an-explicit-set-of-apps), [D61](#d61--discovery-reports-a-single-app-keys-effective-permissions), [D64](#d64--app-set-keys-may-be-issued-app-management-duties)
   [D85](#d85--upload-and-deploy-are-independent), [D65](#d65--one-keys-token-can-be-rotated-in-place-and-a-revoke-can-rotate), [D67](#d67--a-live-keys-settings-can-be-edited-in-place-without-a-new-token), [D63](#d63--a-dead-key-row-can-be-deleted-and-the-dashboard-keeps-stubs-out-of-the-way)
-  [D77](#d77--a-key-can-be-switched-off-and-on-without-revoking-it), [D79](#d79--apps-can-be-enabled-and-disabled-by-a-deploy-key-builds-on-d30-d53)
+  [D77](#d77--a-key-can-be-switched-off-and-on-without-revoking-it), [D79](#d79--apps-can-be-enabled-and-disabled-by-a-deploy-key-builds-on-d30-d53), [D149](#d149--deleting-an-app-deletes-the-keys-that-only-served-it)
 
 - [PocketBase administration and users](#pocketbase-administration-and-users)
   [D6](#d6--initial-superuser-mechanism-no-argvlog-exposure), [D70](#d70--managed-identity-by-default), [D75](#d75--the-managed-identitys-email-names-the-platform), [D110](#d110--managed-pocketbase-access-per-app-extends-d42-d71-d76-d80-d105-d108-d109)
@@ -675,7 +675,8 @@ from authenticated discovery. Passive requests never extend the idle deadline.
   keys**, of both kinds (confirms the spec's proposed default). App keys
   cannot mint keys for their own app, and cannot rotate any key, their own
   included (D65).
-- Deleting an app removes its single-app keys and its entries in app sets (D60).
+- Deleting an app removes its single-app keys and its entries in app sets (D60), and
+  the app-set keys left with nothing to do (D149).
 
 *Rationale:* an app key that can mint keys turns a leaked key into a
 permanent one; the operator controls key lifetime.
@@ -949,6 +950,14 @@ and the [permission matrix](../reference/permissions.md) lists each route.
   any `PLATFORM_` variable, so the new endpoints are its only way to change the mode.
 - **Dashboard.** A red `disabled` pill shows in the apps table and the app page, with an
   Enable / Disable button in each.
+
+### D149 — Deleting an app deletes the keys that only served it
+
+Deleting an app deletes, in the same transaction, its single-app keys and every app-set key
+whose only app it is, unless that key holds `create_apps` (it can still make apps). Such a
+key would otherwise stay listed with no access. Keys with other apps lose only this entry;
+host keys are unaffected. Revoked and expired rows that match are removed too, and dashboard
+sessions of a removed key end. A `delete_apps` key that deletes its only app removes itself.
 
 ## PocketBase administration and users
 

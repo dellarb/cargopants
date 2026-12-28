@@ -13,8 +13,10 @@ first release is tagged.
   one-line installers, released as `cli-v0.1.0`. It is separate from server releases.
   See [the command-line guide](docs/cli.md).
 
-## V1 candidate (decisions D1–D148)
+## V1 candidate (decisions D1–D149)
 
+- **Deleting an app deletes its own keys (D149).** A key that reached only that app, and
+  cannot create apps, is removed with it; the dashboard names it in the confirmation.
 - **WebSockets (D145).** The HTTP/1 listener now hands upgraded app connections to the proxy so data can flow after the handshake.
 - **PocketBase runtime security floor (D148).** The catalogue is now 0.41.1 (minimum),
   0.42.3, 0.43.1 and 0.43.3 (the default for new apps). 0.39.11 and 0.40.6 were tested
