@@ -41,11 +41,25 @@ Running it on a server? [Install it with HTTPS](docs/install.md) and set `BASE_D
 
 ## Deploy from your terminal
 
-[Install the CLI](docs/cli.md) on Linux, macOS or Windows. In your PocketBase project, run
+Linux and macOS:
+
+```sh
+curl -fsSL https://github.com/dellarb/cargopants/releases/download/cli-v0.1.0/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://github.com/dellarb/cargopants/releases/download/cli-v0.1.0/install.ps1 | iex
+```
+
+In your PocketBase project, run
 
 ```sh
 cargopants deploy
 ```
+
+More install options in [the CLI docs](docs/cli.md).
 
 The first deploy asks for your server, app key and app.
 
