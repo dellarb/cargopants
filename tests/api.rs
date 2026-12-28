@@ -5,7 +5,7 @@
 mod common;
 use axum::http::StatusCode;
 use common::*;
-use platform_gateway::{api, keys::AppPermission, naming, runtime};
+use platform_gateway::{api, docs, keys::AppPermission, naming, runtime};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
@@ -164,6 +164,11 @@ async fn discovery_is_anonymous_and_leaks_nothing() {
     );
     let reference = reference.as_str().unwrap();
     assert!(reference.contains("MANAGEMENT_KEY") && !reference.contains("<ENV>"));
+    // Both guides name this install, not the stand-in they are written with.
+    for guide in [skill.as_str().unwrap(), reference] {
+        assert!(guide.contains(&format!("API=http://{MGMT}:")));
+        assert!(!guide.contains(docs::EXAMPLE_URL));
+    }
     assert!(spec.to_string().contains(naming::SESSION_COOKIE_INSECURE));
 }
 

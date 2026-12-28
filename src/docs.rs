@@ -10,6 +10,13 @@ pub const SKILL_MD: &str = include_str!("../contract/SKILL.md");
 
 pub const SKILL_REFERENCE_MD: &str = include_str!("../contract/SKILL-reference.md");
 
+/// The stand-in management URL the guides are written with; startup serves the real one.
+pub const EXAMPLE_URL: &str = "https://manage.example.com";
+
+pub fn guide(text: &str, cookie_secure: bool, management_url: &str) -> String {
+    render(text, cookie_secure).replace(EXAMPLE_URL, management_url.trim_end_matches('/'))
+}
+
 pub fn render(text: &str, cookie_secure: bool) -> String {
     let cookie = if cookie_secure {
         SESSION_COOKIE_SECURE

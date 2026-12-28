@@ -8,9 +8,14 @@ description: Deploy and manage stock PocketBase apps on a self-hosted platform t
 You need a **management URL** and a **key**. Send the key as
 `Authorization: Bearer $KEY`; `$KEY` in the examples stands for it.
 
+Use `curl`. Web-fetch tools often refuse the management host, because it resolves
+to a private address.
+
 ```sh
-API=https://manage.example.com            # your management URL, no trailing slash
+API=https://manage.example.com            # this server's management URL, no trailing slash
 ```
+
+If you fetched this page from a different address, use that one.
 
 This page is all you need for a normal deploy. Look up anything else in
 `$API/SKILL-reference.md` by section, or in `/openapi.json`.
@@ -25,7 +30,9 @@ Read `caller`:
 
 - `scope.app` or `scope.apps`: the only apps you can reach. Others answer `404 app_not_found`.
 - `effective_permissions`, or `effective_apps` per app: `upload_releases` stages a
-  release, `deploy` makes it live, `data_access` reads and writes records.
+  release, `deploy` makes it live, `data_access` reads and writes records. Without
+  `data_access` you cannot look at records through the management API; check them
+  through the app's own API, under its own rules.
 - `scope.app_management.create_apps`: if `true`, you may create apps. Each app you
   create gets `upload_releases` and `deploy`. Until you have one, an empty
   `effective_apps` is normal.
@@ -53,12 +60,36 @@ pb_migrations/    *.js
 source/           if pb_public is built: its source, so it can be fixed later
 ```
 
-`pocketbase` must match the app exactly: read it from `GET $API/api/v1/apps/$APP`.
+`pocketbase` must match the app exactly: read the `pocketbase` field of
+`GET $API/api/v1/apps/$APP`. (`pocketbase_version` in `/api/v1/info` is only the
+default for new apps.)
 Leave out any folder you don't use. Keep secrets, `.env` files and `node_modules` out of `source/`.
 
 ```sh
 (cd my-app && tar -czf ../release.tgz --exclude=node_modules --exclude='.env*' \
   manifest.json $(ls -d pb_public pb_hooks pb_migrations source 2>/dev/null))
+```
+
+A migration, `pb_migrations/1_create_notes.js`. Anyone may add and read here, so
+tighten the rules for anything private:
+
+```js
+migrate((app) => {
+    app.save(new Collection({
+        type: "base",
+        name: "notes",
+        listRule: "",
+        viewRule: "",
+        createRule: "",
+        fields: [
+            { name: "text", type: "text", required: true, max: 500 },
+            { name: "status", type: "select", maxSelect: 1, values: ["open", "done"] },
+            { name: "created", type: "autodate", onCreate: true },
+        ],
+    }))
+}, (app) => {
+    app.delete(app.findCollectionByNameOrId("notes"))
+})
 ```
 
 ## 4. Upload, deploy, check
@@ -72,9 +103,12 @@ curl -s -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/jso
   -d '{"version":"1.0.0"}' "$API/api/v1/apps/$APP/active"
 
 curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/apps/$APP"       # hostname and state
-curl -s "https://<hostname>/api/health"
+curl -s "<url>/api/health"
 curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/apps/$APP/logs?limit=50"
 ```
+
+The activation response carries `url`, the app's public address (`null` if the
+app is disabled).
 
 **To update,** bump `version` and repeat steps 3 and 4. A version is never reused.
 
@@ -101,6 +135,9 @@ curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/apps/$APP/releases"  # all 
 mkdir my-app && curl -sf -H "Authorization: Bearer $KEY" \
   "$API/api/v1/apps/$APP/releases/$VERSION/download" | tar -xzf - -C my-app
 ```
+
+If `active_version` is `null`, nothing is live yet. Look at `/releases`: fix an
+uploaded one if there is one, otherwise build the app and follow steps 3 and 4.
 
 With `deploy`, read the logs (step 4) before changing anything. Edit, give `manifest.json`
 a new `version`, then repeat steps 3 and 4. To compare or go back, download an earlier version.

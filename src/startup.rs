@@ -302,8 +302,12 @@ pub async fn build(
     let p = Arc::new(Platform {
         isolation,
         openapi: docs::render(docs::OPENAPI_JSON, cfg.cookie_secure),
-        skill: docs::render(docs::SKILL_MD, cfg.cookie_secure),
-        skill_reference: docs::render(docs::SKILL_REFERENCE_MD, cfg.cookie_secure),
+        skill: docs::guide(docs::SKILL_MD, cfg.cookie_secure, &management_url(&cfg)),
+        skill_reference: docs::guide(
+            docs::SKILL_REFERENCE_MD,
+            cfg.cookie_secure,
+            &management_url(&cfg),
+        ),
         handoff: crate::admin_handoff::Handoff::default(),
         cfg,
         db,

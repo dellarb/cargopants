@@ -20,6 +20,29 @@ curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/apps/$APP/logs?limit=50"
 management hostnames often resolve to private addresses, which such tools
 refuse. The served name of this guide is `pocketbase-hosting`.
 
+Contents (search for the `##` heading):
+
+- 0. What the platform does
+- 1. Find out who you are
+- 2. Package a release
+- 2a. What to expect from your bundle at runtime
+- 3. Upload, then activate
+- 4. Read activation results
+- 4b. Enabling and disabling an app (D79)
+- 4a. Starting and stopping an app for a moment (D53)
+- 5. Variables and secrets
+- 5b. Modes, restarts and what the host does for you
+- 6. Errors
+- 7. Limits to know
+- Move an app to another host (host key, D80)
+- Backups and same-app restore (D59, D80, D83)
+- Notifications (host settings, D41, D134)
+- Host mail for apps (host key, D108)
+- Dashboard (browser UI)
+- Delegated PocketBase administration (D42)
+- Operator appendix: first start
+- Regular accounts (D104)
+
 ## 0. What the platform does
 
 The platform provisions apps, manages keys, host settings and variables,

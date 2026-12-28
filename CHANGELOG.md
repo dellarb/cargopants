@@ -15,6 +15,8 @@ first release is tagged.
 
 ## V1 candidate (decisions D1–D149)
 
+- **Clearer agent guide.** Both guides now show this server's management URL, and cover
+  first deploys, `curl`, data access and a sample migration.
 - **Bundled SQLite updated** to 3.54 or later (`rusqlite` 0.41) for RUSTSEC-2026-0459: a crafted
   database and write-ahead log could make the gateway read back its own memory.
 - **The image carries its licences.** The project licence, third-party notices and Rust crate
