@@ -1225,7 +1225,7 @@ async function main() {
       if (navigator.clipboard) return (await navigator.clipboard.readText()) === input.value;
       return input.selectionStart === 0 && input.selectionEnd === input.value.length;
     }), "the copied key matches the issued token");
-    // Copy agent instructions: the exact management URL and intended scope, never the token.
+    // Copy agent instructions: the exact management URL, scope and the key, quoted inline.
     const agentBtn = dialog.getByRole("button", { name: "Copy agent prompt" });
     await agentBtn.waitFor();
     const agentPre = dialog.locator("pre.agent-instructions");
@@ -1234,20 +1234,20 @@ async function main() {
     assert.equal(await dialog.getByLabel("API URL").inputValue(), origin, "the API URL has its own line");
     await dialog.getByRole("button", { name: "Copy URL", exact: true }).click();
     await dialog.getByRole("status").filter({ hasText: /^API URL copied\.$/ }).waitFor();
-    assert.ok(agentText.includes("Read " + origin + "/SKILL.md"), "the guide URL is exact: " + agentText);
+    assert.ok(agentText.includes("Fetch " + origin + "/SKILL.md with curl"), "the guide URL is exact: " + agentText);
     assert.ok(agentText.includes("GET " + origin + "/api/v1/info"), "the first call is the absolute /info URL");
     assert.match(agentText, /This key's scope: notes\./, "the intended scope is named");
     assert.match(agentText, /Change or fix an existing app/, "the existing-app path is named for a key that cannot create apps");
     assert.equal(/Create an app, then deploy/.test(agentText), false, "no create path without Create apps");
-    assert.equal(agentText.includes(token), false, "the copied instructions must never contain the token");
+    assert.ok(agentText.includes("Use the API key \"" + token + "\". This key's scope: notes."), "the key is quoted inline in the prompt");
     assert.equal(await dialog.getByLabel("Create apps").isVisible().catch(() => false), false, "the form is hidden behind the token box");
-    assert.equal((await dialog.innerText()).includes(token), false, "the token stays only in its own input");
     // A key that can create apps gets the create-then-deploy path (the pure builder; the
     // form is hidden behind the token box, so the live text cannot be re-issued here).
     const creatingText = await page.evaluate((o) =>
-      window.DashboardApi.agentInstructions(o, { type: "apps", apps: [], app_management: { create_apps: true } }), origin);
+      window.DashboardApi.agentInstructions(o, { type: "apps", apps: [], app_management: { create_apps: true } }, "cph_test"), origin);
     assert.match(creatingText, /Create an app, then deploy/);
-    assert.equal(creatingText.includes(token), false, "still no token for a creating key");
+    assert.match(creatingText, /If there's no app in this folder, build the one I ask for\./);
+    assert.match(creatingText, /Use the API key "cph_test"\. This key's scope: any app it creates\./);
     await page.screenshot({ path: path.join(evidenceDir, "key-created-agent-instructions.png") });
     await agentBtn.click();
     const copiedAgent = await page.evaluate(async () => {
@@ -1256,7 +1256,7 @@ async function main() {
       return clip || String(window.getSelection() || "");
     });
     assert.ok(copiedAgent.includes("/SKILL.md"), "the copy carries the guide URL: " + copiedAgent);
-    assert.equal(copiedAgent.includes(token), false, "the clipboard text must never contain the token");
+    assert.ok(copiedAgent.includes(token), "the clipboard text carries the key: " + copiedAgent);
     // App keys never become a browser session: the sign-in page refuses one.
     allowHttpErrors = true;
     const appCtx = await browser.newContext({ ignoreHTTPSErrors: true });
@@ -2000,7 +2000,9 @@ async function main() {
     assert.deepEqual(key.scope.apps.map((entry) => entry.app), ["agentpocket"], "one app and no other");
     assert.equal(key.scope.apps[0].permissions.data_access, false);
     const prompt = await dialog.locator(".agent-instructions").innerText();
-    assert.ok(prompt.includes(new URL(baseUrl).origin + "/SKILL.md") && prompt.endsWith("Key: " + key.token));
+    assert.ok(prompt.includes("Fetch " + new URL(baseUrl).origin + "/SKILL.md with curl"));
+    assert.ok(prompt.includes('Use the API key "' + key.token + '". This key\'s scope: agentpocket.'));
+    assert.ok(prompt.endsWith('Follow "Change or fix an existing app" in the guide.'));
     // Escape finishes the step, and the token leaves the page with it.
     await page.keyboard.press("Escape");
     await page.waitForURL(/#\/apps\/agentpocket$/);

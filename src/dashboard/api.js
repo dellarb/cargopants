@@ -904,11 +904,11 @@
     return { ok: true, scope: scope };
   }
 
-  /* First-run agent instructions, built from what the operator entered in the key wizard
-     and the dashboard's own origin. They carry the management URL and the intended scope
-     and NEVER the token: the text is safe to paste into an agent's prompt. A host key has
-     no first-run path (the served guide keeps host-admin examples in its appendix). */
-  function agentInstructions(origin, scope) {
+  /* First-run agent instructions, built from the dashboard's own origin, the key's scope
+     and (when it is in hand, at creation) its token, quoted into the prompt so one paste
+     is enough. A host key has no first-run path (the served guide keeps host-admin
+     examples in its appendix). */
+  function agentInstructions(origin, scope, key) {
     var base = String(origin === undefined || origin === null ? "" : origin).replace(/\/+$/, "");
     scope = scope || {};
     var where = base || "<management URL>";
@@ -919,10 +919,11 @@
       : scope.type === "apps" ? (ids.length ? ids.join(", ") : "none yet")
       : scope.app ? String(scope.app) : "unknown";
     var path = creating ? "Create an app, then deploy" : "Change or fix an existing app";
+    var use = key ? "Use the API key \"" + key + "\"." : "Use the API key given with this message.";
     return [
-      (creating ? "Deploy my PocketBase app. Read " : "Work on my PocketBase app. Read ") + where + "/SKILL.md, then GET " + where + "/api/v1/info.",
-      "Send the key as a Bearer token from $KEY; never put it in a URL, log or committed file.",
-      "This key's scope: " + set + ". Follow \"" + path + "\" in the guide.",
+      (creating ? "Deploy my PocketBase app. Fetch " : "Work on my PocketBase app. Fetch ") + where + "/SKILL.md with curl, then GET " + where + "/api/v1/info."
+        + (creating ? " If there's no app in this folder, build the one I ask for." : ""),
+      use + " This key's scope: " + set + ". Follow \"" + path + "\" in the guide.",
     ].join("\n");
   }
 

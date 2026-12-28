@@ -1509,10 +1509,10 @@
     showAgentHandoff(await requestAgentKey(app), app);
   }
 
-  /* The prompt to paste. The key is part of it only here, and only on the explicit copy. */
+  /* The prompt to paste. It carries the key, quoted, so one paste is enough. */
   function showAgentHandoff(key, app) {
-    var prompt = api.agentInstructions(window.location.origin, key.scope);
-    var pre = el("pre", { class: "agent-instructions" }, prompt + "\nKey: " + key.token);
+    var prompt = api.agentInstructions(window.location.origin, key.scope, key.token);
+    var pre = el("pre", { class: "agent-instructions" }, prompt);
     var status = el("span", { class: "small muted", role: "status" });
     var copy = el("button", { type: "button", class: "button primary" }, "Copy prompt and key");
     var done = el("button", { type: "button", class: "button" }, "Done");
@@ -6168,13 +6168,13 @@
         el("p", { class: "small" }, "Save this key now. It’s shown once."),
         el("div", { class: "key-pane" }, urlLine, keyLine),
       ];
-      // The agent prompt carries the URL and scope, never the token. An edit has
-      // no token and nothing to hand over.
+      // The agent prompt carries the URL, scope and key, so one paste is enough. An
+      // edit has no token and nothing to hand over.
       if (!editing && isAppKey) {
-        var pre = el("pre", { class: "agent-instructions" }, api.agentInstructions(window.location.origin, keyScope));
+        var pre = el("pre", { class: "agent-instructions" }, api.agentInstructions(window.location.origin, keyScope, currentToken));
         content.push(el("div", { class: "copy-head" },
-          el("span", { class: "copy-label" }, "Agent prompt (no key included)"),
-          copyButton("Copy agent prompt", pre, function () { return pre.textContent; }, "Prompt copied without the key.")), pre);
+          el("span", { class: "copy-label" }, "Agent prompt"),
+          copyButton("Copy agent prompt", pre, function () { return pre.textContent; }, "Prompt copied with the key.")), pre);
       }
       var dismissBtn = el("button", { type: "button", class: "button small" }, "Dismiss — I saved it");
       dismissBtn.addEventListener("click", function () {

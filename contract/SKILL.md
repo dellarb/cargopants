@@ -6,7 +6,7 @@ description: Deploy and manage stock PocketBase apps on a self-hosted platform t
 # Deploy a PocketBase app
 
 You need a **management URL** and a **key**. Send the key as
-`Authorization: Bearer $KEY`. Never put it in a URL, a log or a committed file.
+`Authorization: Bearer $KEY`; `$KEY` in the examples stands for it.
 
 ```sh
 API=https://manage.example.com            # your management URL, no trailing slash

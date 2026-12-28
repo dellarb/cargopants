@@ -361,22 +361,27 @@ test("app-set wizard duties: both default off, a blank maximum is Unlimited and 
   assert.deepEqual(api.appSetDuties({ createApps: false, max: "9" }), { ok: true, management: null });
 });
 
-test("copy agent instructions: the management URL and scope, never a token", () => {
+test("copy agent instructions: management URL, scope and the key, two lines", () => {
   const single = api.agentInstructions("https://manage.example.test", {
     type: "apps", apps: [{ app: "notes", permissions: { upload_releases: true, deploy: true } }],
   });
-  assert.match(single, /Read https:\/\/manage\.example\.test\/SKILL\.md,/, "the guide URL is exact");
+  assert.match(single, /Fetch https:\/\/manage\.example\.test\/SKILL\.md with curl,/, "the guide URL is exact");
   assert.match(single, /GET https:\/\/manage\.example\.test\/api\/v1\/info/, "/info first");
-  assert.match(single, /This key's scope: notes\./);
+  assert.match(single, /Use the API key given with this message\. This key's scope: notes\./);
   assert.match(single, /Change or fix an existing app/);
   assert.match(single, /^Work on my PocketBase app/);
-  assert.equal(single.split("\n").length, 3, "the prompt stays short");
+  assert.equal(single.split("\n").length, 2, "the prompt stays short");
   assert.equal(/Create an app, then deploy/.test(single), false, "no create path for a key that cannot create apps");
+  assert.equal(/build the one I ask for/.test(single), false, "no build sentence for a key that cannot create apps");
+  // With the token in hand it is quoted into the prompt, inline with the scope.
+  const withKey = api.agentInstructions("https://manage.example.test", { type: "apps", apps: [{ app: "notes" }] }, "cph_abc123");
+  assert.match(withKey, /Use the API key "cph_abc123"\. This key's scope: notes\. Follow "Change or fix an existing app" in the guide\.$/);
   // A creating key gets the create-then-deploy path, from /info and the Create apps duty.
   const creating = api.agentInstructions("https://manage.example.test/", {
     type: "apps", apps: [{ app: "notes" }], app_management: { create_apps: true, unlimited: true },
   });
-  assert.match(creating, /Read https:\/\/manage\.example\.test\/SKILL\.md,/, "a trailing slash is dropped");
+  assert.match(creating, /Fetch https:\/\/manage\.example\.test\/SKILL\.md with curl,/, "a trailing slash is dropped");
+  assert.match(creating, /If there's no app in this folder, build the one I ask for\./);
   assert.match(creating, /This key's scope: existing apps notes, plus apps it creates\./);
   assert.match(creating, /Create an app, then deploy/);
   assert.equal(/Change or fix an existing app/.test(creating), false, "a creating key is told the create path");
@@ -387,9 +392,8 @@ test("copy agent instructions: the management URL and scope, never a token", () 
   assert.match(multiple, /This key's scope: notes, blog\./);
   assert.match(api.agentInstructions("https://m.test", { type: "app", app: "notes" }), /This key's scope: notes\./);
   assert.match(api.agentInstructions("https://m.test", { type: "host" }), /This key's scope: every app \(host key\)\./);
-  assert.ok(api.agentInstructions("", { type: "app", app: "notes" }).includes("Read <management URL>/SKILL.md"));
-  // No key material can appear: the builder never takes a token.
-  assert.equal(api.agentInstructions.length, 2, "(origin, scope) only");
+  assert.ok(api.agentInstructions("", { type: "app", app: "notes" }).includes("Fetch <management URL>/SKILL.md with curl"));
+  assert.equal(api.agentInstructions.length, 3, "(origin, scope, key)");
 });
 
 test("app-set wizard scope: zero apps only for a creating key; the cap counts the initial apps; no 32 ceiling", () => {
