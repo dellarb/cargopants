@@ -12,8 +12,6 @@ Stop running a Docker stack for every small app. Cargo Pants hosts all your
 [PocketBase](https://pocketbase.io) apps in one container, each with its own address, data and
 sandbox. Drop in your files, or hand an agent a key and let it deploy.
 
-<p align="center"><img src="docs/brand/marketing/first-run.gif" width="720" alt="Signing in, clicking Try the sample and opening the live app"></p>
-
 ## Quick start
 
 You need Docker on Linux. Save this as `compose.yaml` in an empty folder:
@@ -36,6 +34,8 @@ docker compose up -d
 Open http://[yourhost]:8080, paste the key and click **Try the sample** or **Connect an agent** and hand the prompt to your favorite coding harness with a description of your app.
 
 Ready for real names and HTTPS? See [Install on a server](docs/install.md).
+
+<p align="center"><img src="docs/brand/marketing/cargopants-terminal.gif" width="860" alt="Simulated time-lapse of a coding agent deploying a room booking app to Cargo Pants, followed by a confirmed booking"></p>
 
 ## Deploy from your terminal
 
