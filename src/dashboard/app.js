@@ -1971,11 +1971,16 @@
           row.created ? el("div", null, "Created " + api.formatDateTime(row.created)) : null,
           row.updated ? el("div", null, "Updated " + api.formatDateTime(row.updated)) : null));
       }
-      var labels = { email: "Email", name: "Name", verified: "Verified", emailVisibility: "Show email publicly" };
-      var controls = collection.fields.map(function (spec) {
+      var labels = { email: "Email", name: "Name", verified: "Verified", emailVisibility: "Visible to other app users", role: "Role" };
+      // Create offers only the stock auth fields; Edit shows the collection's own fields too.
+      var createFields = ["email", "emailVisibility", "verified", "name"];
+      var controls = collection.fields.filter(function (spec) {
+        return row || createFields.includes(spec.name) || (spec.required && spec.name !== "email" && spec.name !== "password");
+      }).map(function (spec) {
         var name = spec.name;
-        var label = Object.hasOwn(labels, name) ? labels[name] : name;
-        var value = row && Object.hasOwn(row, name) ? row[name] : "";
+        var label = Object.hasOwn(labels, name) ? labels[name] :
+          name.split("_").filter(Boolean).map(function (w) { return w.charAt(0).toUpperCase() + w.slice(1); }).join(" ");
+        var value = row && Object.hasOwn(row, name) ? row[name] : name === "emailVisibility" ? true : "";
         var input;
         if (spec.type === "bool") {
           var check = checkbox(label, value);
