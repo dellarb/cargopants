@@ -7,10 +7,16 @@ Releases publish the image for linux/amd64 and linux/arm64 to
 the first stable release exists). The README quick start pulls `latest`; the product is in
 development until the first release is tagged.
 
+One release per tag `v<version>`: its GitHub release carries the image reference and the CLI
+assets (six binaries, `install.sh`, `install.ps1`, licences and `SHA256SUMS`). A tag core must
+match the versions in `Cargo.toml` and `cli/Cargo.toml`. The installers download from their own
+release tag.
+
 ## CLI 0.1.0
 
 - Prebuilt `cargopants` client for Linux, macOS and Windows (x64 and ARM64) with checksum-pinned
-  one-line installers, released as `cli-v0.1.0`. It is separate from server releases.
+  one-line installers, attached to each release tag with the server image. Install with
+  `https://github.com/dellarb/cargopants/releases/latest/download/install.sh` or `install.ps1`.
   See [the command-line guide](docs/cli.md).
 
 ## V1 candidate (decisions D1–D151)

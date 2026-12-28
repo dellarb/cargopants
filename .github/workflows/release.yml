@@ -1,12 +1,19 @@
 name: Release
-# Release tags: v<core> (final) or v<core>-beta.<n> / v<core>-rc.<n> (pre-release). Pushing a tag
-# runs the complete release checks (release-checks.yml, slow tests included), builds the runtime
-# image and pushes it to GHCR as the exact tag, then creates a GitHub release (marked prerelease
-# when the tag has a suffix). A stable tag also moves `latest`; a pre-release tag leaves `latest`
-# where it is, so `latest` is always the newest stable release once one exists. Before the first
-# stable release, a pre-release also publishes `latest` (so the README quick start works); it never
-# moves `latest` after that. A manual run builds the image without pushing, so the path can be
-# rehearsed.
+# Release tags: v<core> (final) or v<core>-beta.<n> / v<core>-rc.<n> (pre-release). The tag core must
+# equal the version in both Cargo.toml (server) and cli/Cargo.toml (CLI). Pushing a tag runs the
+# complete release checks (release-checks.yml, slow tests included), builds the standalone CLI on
+# native runners, builds the runtime image, and creates one GitHub release for the tag holding the
+# image reference and every CLI asset (six binaries, install.sh, install.ps1, LICENSE,
+# THIRD_PARTY_LICENSES.txt, SHA256SUMS). The image is pushed to GHCR as the exact tag, and the
+# release is marked prerelease when the tag has a suffix.
+#
+# Latest rule: a stable tag always moves `latest` (GHCR and the GitHub release). A pre-release tag
+# moves `latest` only while no stable release exists — so before the first stable release the
+# README quick start and the .../releases/latest/download/install.sh URL work; once a stable release
+# exists a pre-release is a GitHub prerelease and never moves `latest`.
+#
+# A manual run (workflow_dispatch) builds and smoke-tests everything without pushing the image or
+# creating or editing a release, so the path can be rehearsed.
 # Nothing here is pushed or tagged by the repository itself: the operator pushes the tag.
 on:
   push:
@@ -38,7 +45,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Validate tag, version and branch
+      - name: Validate tag, versions and branch
         id: tag
         env:
           EVENT: ${{ github.event_name }}
@@ -61,6 +68,11 @@ jobs:
             echo "::error::tag core $core does not match Cargo.toml version $cargo_version"
             exit 1
           fi
+          cli_version=$(grep -m1 '^version = ' cli/Cargo.toml | cut -d'"' -f2)
+          if [ "$core" != "$cli_version" ]; then
+            echo "::error::tag core $core does not match cli/Cargo.toml version $cli_version"
+            exit 1
+          fi
           git fetch --no-tags origin main
           if ! git merge-base --is-ancestor "$SHA" origin/main; then
             echo "::error::$tag must point at a commit on main"
@@ -71,6 +83,7 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "image=$image" >> "$GITHUB_OUTPUT"
           case "$tag" in *-*) prerelease=true ;; *) prerelease=false ;; esac
+          # `latest` moves on a stable tag, and on a pre-release tag only while no stable release exists.
           latest=false
           if [ "$prerelease" = "false" ]; then
             latest=true
@@ -87,6 +100,119 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/release-checks.yml
+
+  cli:
+    name: CLI ${{ matrix.asset }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: x86_64-unknown-linux-musl, asset: cargopants-linux-amd64 }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, asset: cargopants-linux-arm64 }
+          - { runner: macos-15-intel, target: x86_64-apple-darwin, asset: cargopants-macos-amd64 }
+          - { runner: macos-15, target: aarch64-apple-darwin, asset: cargopants-macos-arm64 }
+          - { runner: windows-2025, target: x86_64-pc-windows-msvc, asset: cargopants-windows-amd64.exe }
+          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, asset: cargopants-windows-arm64.exe }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      ASSET: ${{ matrix.asset }}
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CC_aarch64_unknown_linux_musl: musl-gcc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build
+        env:
+          # Windows binaries need no Visual C++ redistributable.
+          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+        run: |
+          # The ARM64 Windows build of the TLS library needs clang.
+          if [ "$RUNNER_OS" = Windows ]; then export PATH="$PATH:/c/Program Files/LLVM/bin"; fi
+          rustup target add "$TARGET"
+          cargo build --release --locked --manifest-path cli/Cargo.toml --target "$TARGET"
+          exe=cargopants
+          if [ "$RUNNER_OS" = Windows ]; then exe=cargopants.exe; fi
+          mkdir dist
+          cp "cli/target/$TARGET/release/$exe" "dist/$ASSET"
+          "dist/$ASSET" --version
+          "dist/$ASSET" --help
+      - name: CLI tests against the release binary
+        if: runner.os != 'Windows'
+        run: CARGOPANTS_BIN="$PWD/dist/$ASSET" python3 cli/test_cli.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+
+  package:
+    needs: cli
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Package the CLI release assets
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          # Every target must have produced its binary before packaging.
+          for name in linux-amd64 linux-arm64 macos-amd64 macos-arm64 windows-amd64 windows-arm64; do
+            exe="dist/cargopants-$name"
+            case $name in windows-*) exe+=.exe ;; esac
+            if [ ! -f "$exe" ]; then echo "::error::missing CLI binary $exe"; exit 1; fi
+          done
+          chmod +x dist/cargopants-*
+          scripts/package-cli.sh "$TAG" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: dist
+
+  cli-smoke:
+    name: Install ${{ matrix.runner }}
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel, macos-15, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: dist
+      - name: Install with the shell installer
+        if: runner.os != 'Windows'
+        run: |
+          CARGOPANTS_BASE_URL="file://$PWD/dist" CARGOPANTS_INSTALL_DIR="$PWD/bin" sh dist/install.sh
+          bin/cargopants --version
+          bin/cargopants deploy --help
+      - name: Install with the PowerShell installer
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:CARGOPANTS_BASE_URL = ([uri]"$PWD\dist").AbsoluteUri
+          Get-Content -Raw dist\install.ps1 | Invoke-Expression
+          cargopants --version
+          cargopants deploy --help
 
   image:
     needs: [prepare, gate]
@@ -134,7 +260,7 @@ jobs:
           sbom: true
 
   release:
-    needs: [prepare, image]
+    needs: [prepare, image, cli-smoke]
     if: needs.prepare.outputs.push == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -148,15 +274,39 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-      - name: Create GitHub release
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: dist
+      - name: Check the release assets are complete
+        run: |
+          set -eu
+          for asset in cargopants-linux-amd64 cargopants-linux-arm64 cargopants-macos-amd64 \
+            cargopants-macos-arm64 cargopants-windows-amd64.exe cargopants-windows-arm64.exe \
+            install.sh install.ps1 LICENSE THIRD_PARTY_LICENSES.txt SHA256SUMS; do
+            if [ ! -s "dist/$asset" ]; then echo "::error::missing release asset dist/$asset"; exit 1; fi
+          done
+          for installer in install.sh install.ps1; do
+            if ! grep -Fq "releases/download/$TAG\"" "dist/$installer"; then
+              echo "::error::$installer does not download from release $TAG"
+              exit 1
+            fi
+          done
+      - name: Create GitHub release with the CLI assets
         env:
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          LATEST: ${{ needs.prepare.outputs.latest }}
         run: |
           set -eu
           flag=()
           status="Release candidate, not for production."
           if [ "$PRERELEASE" = "true" ]; then flag=(--prerelease); else status="Final release."; fi
-          printf '%s\n\n%s\n' \
+          # --latest moves the repository's latest release only when the latest rule allows it;
+          # --latest=false keeps a pre-release from taking over once a stable release exists.
+          if [ "$LATEST" = "true" ]; then flag+=(--latest); else flag+=(--latest=false); fi
+          printf '%s\n\n%s\n\n%s\n' \
             "Container image: \`$IMAGE:$TAG\` (linux/amd64, linux/arm64). $status" \
+            "Standalone CLI for Linux, macOS and Windows (x64 and ARM64): \`install.sh\`, \`install.ps1\` and the six binaries are attached to this release. See docs/cli.md." \
             "See CHANGELOG.md for the changes in this release." > notes.md
           gh release create "$TAG" --verify-tag "${flag[@]}" --title "$TAG" --notes-file notes.md
+          gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY"

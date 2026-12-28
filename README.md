@@ -44,13 +44,13 @@ Running it on a server? [Install it with HTTPS](docs/install.md) and set `BASE_D
 Linux and macOS:
 
 ```sh
-curl -fsSL https://github.com/dellarb/cargopants/releases/download/cli-v0.1.0/install.sh | sh
+curl -fsSL https://github.com/dellarb/cargopants/releases/latest/download/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://github.com/dellarb/cargopants/releases/download/cli-v0.1.0/install.ps1 | iex
+irm https://github.com/dellarb/cargopants/releases/latest/download/install.ps1 | iex
 ```
 
 In your PocketBase project, run

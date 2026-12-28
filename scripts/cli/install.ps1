@@ -1,10 +1,10 @@
 # Install the Cargo Pants CLI for the current user (Windows x64 and ARM64).
-# A template: scripts/package-cli.sh fills in the version and checksums of one release.
+# A template: scripts/package-cli.sh fills in the release tag, version and checksums of one release.
 & {
     $ErrorActionPreference = 'Stop'
     $version = '@VERSION@'
     # A mirror or downloaded copy is safe to use: the checksums below still apply.
-    $base = if ($env:CARGOPANTS_BASE_URL) { $env:CARGOPANTS_BASE_URL } else { "https://github.com/dellarb/cargopants/releases/download/cli-v$version" }
+    $base = if ($env:CARGOPANTS_BASE_URL) { $env:CARGOPANTS_BASE_URL } else { "https://github.com/dellarb/cargopants/releases/download/@TAG@" }
     $dir = if ($env:CARGOPANTS_INSTALL_DIR) { $env:CARGOPANTS_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\cargopants' }
 
     # The registry names the real processor even from an emulated shell.

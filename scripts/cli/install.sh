@@ -1,12 +1,12 @@
 #!/bin/sh
 # Install the Cargo Pants CLI for the current user (Linux and macOS).
-# A template: scripts/package-cli.sh fills in the version and checksums of one release.
+# A template: scripts/package-cli.sh fills in the release tag, version and checksums of one release.
 set -eu
 
 main() {
   version='@VERSION@'
   # A mirror or downloaded copy is safe to use: the checksums below still apply.
-  base="${CARGOPANTS_BASE_URL:-https://github.com/dellarb/cargopants/releases/download/cli-v$version}"
+  base="${CARGOPANTS_BASE_URL:-https://github.com/dellarb/cargopants/releases/download/@TAG@}"
   dir="${CARGOPANTS_INSTALL_DIR:-${HOME:?HOME is not set}/.local/bin}"
 
   case "$(uname -s)" in

@@ -5,19 +5,21 @@ Install the command-line client. It is one prebuilt binary for x64 and ARM64.
 Linux and macOS:
 
 ```sh
-curl -fsSL https://github.com/dellarb/cargopants/releases/download/cli-v0.1.0/install.sh | sh
+curl -fsSL https://github.com/dellarb/cargopants/releases/latest/download/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://github.com/dellarb/cargopants/releases/download/cli-v0.1.0/install.ps1 | iex
+irm https://github.com/dellarb/cargopants/releases/latest/download/install.ps1 | iex
 ```
 
 Then run `cargopants deploy` from your project, as below.
 
-The installer checks the download against the SHA-256 pinned for that version. The version in the
-URL is the version you get. It installs for your user, in `~/.local/bin` or
+The installer checks the download against the SHA-256 pinned for that release. The installer
+downloads the CLI from the same release it came from; the `latest` URL serves the newest stable
+release, or a pre-release while no stable release exists. It installs for your user, in
+`~/.local/bin` or
 `%LOCALAPPDATA%\Programs\cargopants`. Set `CARGOPANTS_INSTALL_DIR` to change that.
 On Linux and macOS, run the `export PATH` line it prints if the folder is not already on your `PATH`.
 
@@ -25,12 +27,12 @@ If the URL returns 404 because the repository is private, download the release w
 authorised [GitHub CLI](https://cli.github.com) and install from that copy.
 
 ```sh
-gh release download cli-v0.1.0 -R dellarb/cargopants -D cargopants-cli &&
+gh release download latest -R dellarb/cargopants -p install.sh -p 'cargopants-*' -D cargopants-cli &&
 CARGOPANTS_BASE_URL="file://$PWD/cargopants-cli" sh cargopants-cli/install.sh
 ```
 
 ```powershell
-gh release download cli-v0.1.0 -R dellarb/cargopants -D cargopants-cli
+gh release download latest -R dellarb/cargopants -p install.ps1 -p 'cargopants-*' -D cargopants-cli
 $env:CARGOPANTS_BASE_URL = ([uri]"$PWD\cargopants-cli").AbsoluteUri
 Get-Content -Raw cargopants-cli\install.ps1 | iex
 ```
