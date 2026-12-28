@@ -8,7 +8,7 @@
 # All pinned base images are multi-arch indexes containing linux/arm64, and TARGETARCH
 # (provided by BuildKit) selects the matching PocketBase, so the same Dockerfile builds
 # natively on AMD64 and ARM64 hosts; cross-building an ARM64 image from an AMD64 host needs
-# `docker buildx build --platform linux/arm64` (Phase 9; native sign-off pending, see docs/handoffs/phase-9.md).
+# `docker buildx build --platform linux/arm64`; ARM64 is untested on real hardware.
 
 # TEST IMAGE ONLY (the runtime target never builds this stage): every catalogue runtime, so the
 # offline e2e suite can seed a gateway's cache. Built from pocketbase.lock alone. A runtime already
@@ -86,7 +86,7 @@ FROM rust:1.90-slim-trixie@sha256:7fa728f3678acf5980d5db70960cf8491aff9411976789
 # TARGETARCH (automatic under BuildKit) keys the cargo cache mounts below, so
 # amd64 and arm64 artifacts never share a target directory.
 ARG TARGETARCH
-RUN apt-get update && apt-get install -y --no-install-recommends libseccomp-dev \
+RUN apt-get update && apt-get install -y --no-install-recommends libseccomp-dev python3 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY Cargo.toml Cargo.lock pocketbase.lock ./
@@ -101,6 +101,8 @@ COPY examples/sample-app ./examples/sample-app
 # `docker builder prune` if a cache is ever suspected poisoned; cargo's
 # own fingerprints re-verify everything.
 COPY launcher ./launcher
+COPY LICENSE THIRD_PARTY_NOTICES.md ./
+COPY scripts/cli_licenses.py ./scripts/
 # One RUN: cache-mount contents are not committed to the image layer, so the
 # binary must be consumed (named, installed) in the same step that builds it.
 # Binary names come from the single naming module (`gateway names`), never from this file.
@@ -115,7 +117,11 @@ RUN --mount=type=cache,id=platform-cargo-registry-${TARGETARCH},target=/usr/loca
     cp -r launcher/provision /out/libexec/provision; \
     cp -r launcher/cron /out/libexec/cron; \
     gcc -static -O2 -Wall -Wextra -Werror launcher/native-check.c -o /out/test/native-check; \
-    gcc -O2 -Wall -Wextra -Werror -DREQUIRED_ABI=99 "-DPUBLIC_URL_ENV=\"${PUBLIC_URL_ENV}\"" launcher/launcher.c -lseccomp -o /out/test/launcher-abi99
+    gcc -O2 -Wall -Wextra -Werror -DREQUIRED_ABI=99 "-DPUBLIC_URL_ENV=\"${PUBLIC_URL_ENV}\"" launcher/launcher.c -lseccomp -o /out/test/launcher-abi99; \
+    mkdir -p "/out/doc/${BINARY_NAME}"; \
+    cp LICENSE THIRD_PARTY_NOTICES.md "/out/doc/${BINARY_NAME}/"; \
+    cargo metadata --locked --format-version 1 > /tmp/metadata.json; \
+    python3 -I scripts/cli_licenses.py < /tmp/metadata.json > "/out/doc/${BINARY_NAME}/THIRD_PARTY_LICENSES.txt"
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 ARG TARGETARCH
@@ -124,8 +130,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends libseccomp2 res
     && install -d -m 0700 -o 10001 -g 10001 /data
 COPY --from=build /out/bin/ /usr/local/bin/
 COPY --from=build /out/libexec/ /usr/local/libexec/
+# Project licence, third-party notices and the Rust crates' licence texts.
+COPY --from=build /out/doc/ /usr/share/doc/
 # Public CA roots for workers with egress on (D35): the single bundle file only.
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build /usr/share/doc/ca-certificates/copyright /usr/share/doc/ca-certificates/copyright
 # The entry point starts as root ONLY for the gateway's early bootstrap
 # (src/bootstrap.rs): it initializes a fresh empty /data, drops to
 # 10001:10001 keeping only the supervisor capabilities (CHOWN, DAC_OVERRIDE,

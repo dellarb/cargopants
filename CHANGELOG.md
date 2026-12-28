@@ -15,6 +15,10 @@ first release is tagged.
 
 ## V1 candidate (decisions D1–D149)
 
+- **Bundled SQLite updated** to 3.54 or later (`rusqlite` 0.41) for RUSTSEC-2026-0459: a crafted
+  database and write-ahead log could make the gateway read back its own memory.
+- **The image carries its licences.** The project licence, third-party notices and Rust crate
+  licence texts are in `/usr/share/doc/`.
 - **Deleting an app deletes its own keys (D149).** A key that reached only that app, and
   cannot create apps, is removed with it; the dashboard names it in the confirmation.
 - **WebSockets (D145).** The HTTP/1 listener now hands upgraded app connections to the proxy so data can flow after the handshake.
