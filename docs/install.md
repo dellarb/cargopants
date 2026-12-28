@@ -8,12 +8,9 @@ You need:
 
 ## 1. Choose your addresses
 
-This page uses one wildcard, `*.mydomain.com`, for everything:
-
-| Address | What it's for |
-| --- | --- |
-| `cargopants.mydomain.com` | The dashboard |
-| `app1.mydomain.com` | An app called `app1` |
+This page uses one wildcard certificate, `*.mydomain.com`, for everything. With `BASE_DOMAIN=mydomain.com`
+the dashboard is at `cargopants.mydomain.com` and an app called `app1` is at `app1.mydomain.com`; both
+names come from the one wildcard.
 
 Point `*.mydomain.com` at your proxy. Want something different? [Choose your addresses](addresses.md) has the
 other options.
@@ -42,8 +39,13 @@ Everything Cargo Pants stores is in `/opt/cargopants/data`, so this one folder i
 
 ## 3. Put HTTPS in front
 
-Send both addresses to `127.0.0.1:8080` and keep the original `Host` header. With Caddy on the same
-machine:
+Send `*.mydomain.com` to `127.0.0.1:8080` and keep the original `Host` header. A wildcard certificate
+is proved through DNS, so Caddy needs a module for your DNS provider: [use the supplied
+Caddyfile.wildcard](proxy.md#one-wildcard-for-every-app), which covers the dashboard and every new app in
+one entry.
+
+**Prefer explicit names?** Send `cargopants.mydomain.com` and `app1.mydomain.com` to `127.0.0.1:8080`
+instead, with stock Caddy on the same machine:
 
 ```caddyfile
 {
@@ -57,8 +59,9 @@ cargopants.mydomain.com, app1.mydomain.com {
 }
 ```
 
-This needs a new name in the list for each app. The [proxy page](proxy.md) shows how to cover every app
-at once, and how to use Nginx Proxy Manager, Cloudflare or a proxy on another machine.
+Each name needs its own DNS record and certificate, and a new app needs a new entry. The [proxy
+page](proxy.md) has this example and how to use Nginx Proxy Manager, Cloudflare or a proxy on another
+machine.
 
 ## 4. Sign in
 

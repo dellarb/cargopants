@@ -37,8 +37,9 @@ Caddy gets a certificate for each name, so each must already point at this machi
 
 ### One wildcard for every app
 
-Set this up once and new apps need no proxy changes. Caddy proves you own the domain through DNS, so it
-needs a module for your DNS provider.
+With `BASE_DOMAIN=mydomain.com`, one wildcard covers the dashboard at `cargopants.mydomain.com` and every
+app. Set this up once and new apps need no proxy changes. Caddy proves you own the domain through DNS, so
+it needs a module for your DNS provider.
 
 1. Get a Caddy that includes the module from [caddyserver.com/download](https://caddyserver.com/download),
    or build one with `xcaddy build --with github.com/caddy-dns/cloudflare`.
@@ -53,9 +54,13 @@ needs a module for your DNS provider.
    | `app1.cargo.mydomain.com` | `*.cargo.mydomain.com` |
 
    ```sh
-   MANAGEMENT_HOST=cargopants.mydomain.com APP_WILDCARD="*.mydomain.com" CLOUDFLARE_API_TOKEN=… \
+   APP_WILDCARD="*.mydomain.com" CLOUDFLARE_API_TOKEN=… \
      caddy run --config examples/Caddyfile.wildcard --adapter caddyfile
    ```
+
+   To put the dashboard outside the wildcard, add its name to the list as well:
+   `APP_WILDCARD="*.mydomain.com, cargo.mydomain.com"`. It needs its own DNS record, and Caddy gets its own
+   certificate for it, as for an app's own domain below.
 
 For another DNS provider, change the `acme_dns` line to the one its module documents.
 
