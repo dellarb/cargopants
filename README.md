@@ -27,18 +27,13 @@ services:
     volumes:
       - ./data:/data
 ```
-
 Start it and save the sign-in key printed once in the log.
 
 ```sh
 docker compose up -d
-docker compose logs
 ```
 
-Open [the dashboard](http://manage.localhost:8080), paste the key and click **Try the sample**.
-
-> **Docker on another machine?** Run `ssh -L 8080:localhost:8080 you@server` on your computer, then
-> open the same address.
+Open [the dashboard](http://manage.localhost:8080), paste the key and click **Try the sample** or **Connect an agent** and hand the prompt to your favorite coding harness with a description of your app.
 
 Ready for real names and HTTPS? See [Install on a server](docs/install.md).
 
