@@ -281,7 +281,7 @@ fn open_ro(
             return Err(QueryError::Bad);
         }
     }
-    let conn = Connection::open_with_flags(
+    let mut conn = Connection::open_with_flags(
         &path,
         OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -296,7 +296,8 @@ fn open_ro(
     let _ = conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_ROW);
     let _ = conn.pragma_update(None, "query_only", true);
     let until = Instant::now() + deadline;
-    conn.progress_handler(1000, Some(move || Instant::now() >= until));
+    conn.progress_handler(1000, Some(move || Instant::now() >= until))
+        .map_err(|_| QueryError::Busy)?;
     Ok(Some(conn))
 }
 
