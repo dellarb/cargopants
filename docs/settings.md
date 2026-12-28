@@ -64,7 +64,7 @@ To keep `.env` under another name, set `PLATFORM_ENV_FILE` in your shell to its 
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| **Base domain** | Blank: the dashboard's address | What follows an app's name in its address. [Examples](addresses.md#pick-a-layout) |
+| **Base domain** | Blank: the dashboard's address | What follows an app's name in its address. [Examples](addresses.md#pick-an-option) |
 | **Timezone** | Server default | The zone for backup schedules and times in the dashboard. Doesn't affect jobs inside apps |
 | **Max apps running** | No limit | The most apps awake at once. The page suggests a number for your memory |
 | **Min host storage free** | 256 MiB | Uploads and deploys stop when the disk has less than this free |

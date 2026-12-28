@@ -9,7 +9,7 @@ You need:
 ## 1. Choose your addresses
 
 Decide where the dashboard and your apps will live. [Choose your addresses](addresses.md) compares the
-layouts and lists the DNS records and certificate for each. This page uses the short layout:
+options and lists the DNS records and certificate for each. This page uses one wildcard, `*.mydomain.com`:
 
 | Address | What it's for |
 | --- | --- |
@@ -62,7 +62,7 @@ at once, and how to use Nginx Proxy Manager, Cloudflare or a proxy on another ma
 
 1. Open `https://cargo.mydomain.com` and paste the key.
 2. Open **Host Settings**, set **Base domain** to `mydomain.com` and save. Leave it blank if you chose
-   the grouped layout.
+   [wildcard plus one name](addresses.md#wildcard-plus-one-name).
 3. Save the key, `.env` and `data/platform.key` in your password manager. Without `platform.key`, a
    backup of your data won't start.
 

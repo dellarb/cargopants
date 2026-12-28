@@ -3,7 +3,7 @@
 ## Start here
 
 1. [Install on a server](install.md), or [try it on your own machine](../README.md#quick-start)
-2. [Choose your addresses](addresses.md): `app1.cargo.mydomain.com` or `app1.mydomain.com`
+2. [Choose your addresses](addresses.md): one wildcard, no wildcard, or a domain per app
 3. [Deploy an app](deploy.md)
 4. [Set up backups](backups.md)
 

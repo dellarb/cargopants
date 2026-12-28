@@ -6,6 +6,7 @@ Cargo Pants speaks plain HTTP on port 8080. A reverse proxy in front of it handl
 | Your setup | Go to |
 | --- | --- |
 | Caddy on the same machine | [Caddy](#caddy) |
+| Plain nginx | [nginx](#nginx) |
 | Nginx Proxy Manager | [Nginx Proxy Manager](#nginx-proxy-manager) |
 | Cloudflare Tunnel or similar | [Cloudflare](#cloudflare) |
 | Any proxy on a different machine | [A proxy on another machine](#a-proxy-on-another-machine) |
@@ -15,8 +16,8 @@ Cargo Pants speaks plain HTTP on port 8080. A reverse proxy in front of it handl
 1. Send the dashboard's name and your apps' names to port 8080, over plain HTTP.
 2. Keep the original `Host` header. Cargo Pants uses it to pick the app.
 3. Allow WebSockets, if any app uses them.
-4. Refuse a request that is encrypted for one name but asks for another. The Caddy examples do this.
-   For nginx, see [mismatched names](#mismatched-names).
+4. Refuse a request that is encrypted for one name but asks for another. The Caddy and nginx examples here
+   do this. [Why it matters](#mismatched-names).
 
 Keep port 8080 itself away from the internet.
 
@@ -43,13 +44,13 @@ needs a module for your DNS provider.
    or build one with `xcaddy build --with github.com/caddy-dns/cloudflare`.
 2. Create an API token that can edit your DNS. For Cloudflare, choose **Zone → DNS → Edit** and limit it
    to this one domain. Keep it out of Git and your shell history.
-3. Run the supplied [Caddyfile.wildcard](../examples/Caddyfile.wildcard), with the wildcard for your
-   layout:
+3. Run the supplied [Caddyfile.wildcard](../examples/Caddyfile.wildcard), with the wildcard your
+   apps use:
 
-   | Layout | `APP_WILDCARD` |
+   | Your apps are at | `APP_WILDCARD` |
    | --- | --- |
-   | Grouped, `app1.cargo.mydomain.com` | `*.cargo.mydomain.com` |
-   | Short, `app1.mydomain.com` | `*.mydomain.com` |
+   | `app1.mydomain.com` | `*.mydomain.com` |
+   | `app1.cargo.mydomain.com` | `*.cargo.mydomain.com` |
 
    ```sh
    MANAGEMENT_HOST=cargo.mydomain.com APP_WILDCARD="*.mydomain.com" CLOUDFLARE_API_TOKEN=… \
@@ -60,6 +61,45 @@ For another DNS provider, change the `acme_dns` line to the one its module docum
 
 This file is tested with Caddy's own test certificates. Getting a real one from Let's Encrypt is **not
 tested here**.
+
+## nginx
+
+You supply the certificate, for example from Certbot. This site covers the dashboard and every app under one
+wildcard. For [wildcard plus one name](addresses.md#wildcard-plus-one-name), list both names in
+`server_name`.
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      "";
+}
+
+server {
+    listen 443 ssl;
+    server_name *.mydomain.com;
+    ssl_certificate     /etc/ssl/mydomain/fullchain.pem;
+    ssl_certificate_key /etc/ssl/mydomain/privkey.pem;
+
+    # Refuse a request encrypted for one name that asks for another.
+    if ($ssl_server_name != $host) { return 421; }
+
+    client_max_body_size 3g;             # backups you import can be this big
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_buffering off;             # realtime updates arrive at once
+        proxy_request_buffering off;
+        proxy_read_timeout 600s;
+    }
+}
+```
+
+If nginx has other HTTPS sites, add the `if` line to those as well.
 
 ## Nginx Proxy Manager
 
@@ -83,7 +123,7 @@ tested here**.
 
    | Field | Value |
    | --- | --- |
-   | Domain names | Grouped: `cargo.mydomain.com` and `*.cargo.mydomain.com`. Short: `*.mydomain.com` |
+   | Domain names | The names from the [option you chose](addresses.md#pick-an-option), such as `*.mydomain.com` |
    | Scheme | `http` |
    | Forward hostname | `platform` on a shared network, or the server's address |
    | Forward port | `8080` |
@@ -103,10 +143,26 @@ tunnel at `http://127.0.0.1:8080` and keep the original `Host` header. You don't
 
 Check that:
 
-- your certificate covers your layout. The free one covers `app1.mydomain.com`, not
+- your certificate covers your addresses. The free one covers `app1.mydomain.com`, not
   `app1.cargo.mydomain.com`
 - apps see each visitor's address and not Cloudflare's
 - its upload size and time limits suit you. A deploy can take 65 seconds
+
+## Add an app's own domain
+
+An app can use [any domain](addresses.md#give-an-app-its-own-domain), related to yours or not. The proxy needs
+the name and a certificate for it:
+
+| Proxy | What to do |
+| --- | --- |
+| Caddy, one certificate per app | Add the domain to `APP_HOSTS` |
+| Caddy, wildcard | Add it after the wildcard: `APP_WILDCARD="*.mydomain.com, bookings.com.au"`. Your DNS token must be able to edit that domain too |
+| nginx | Copy the `server` block, then change `server_name` and the two certificate lines |
+| Nginx Proxy Manager | Add another Proxy Host with the same values and its own certificate |
+| Cloudflare Tunnel | Add the domain to Cloudflare, then add it to the tunnel |
+
+Then add the domain to the app in Cargo Pants. "No pocket by that name" means the proxy works and that last
+step is missing.
 
 ## A proxy on another machine
 
