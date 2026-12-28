@@ -224,7 +224,7 @@ async function main() {
     assert.equal(info.caller, undefined, "anonymous discovery carries no caller");
     // D139: the page asks for the key and says where a first one is. Nothing else.
     const note = page.locator(".login-note");
-    assert.match(await note.innerText(), /Your key is in the log: docker compose logs/);
+    assert.match(await note.innerText(), /Use the management key from your Compose file or \.env, or check the Docker Compose logs if no key was configured\./);
     assert.equal(await page.locator(".agent-entry a").count(), 0, "no links on the sign-in page");
     await page.screenshot({ path: path.join(evidenceDir, "login.png") });
   });

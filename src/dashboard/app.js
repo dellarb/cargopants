@@ -997,8 +997,8 @@
     });
     card.appendChild(errorSlot);
     card.appendChild(form);
-    card.appendChild(el("p", { class: "small muted login-note" }, "First time here? Your key is in the log: ",
-      el("code", null, "docker compose logs")));
+    card.appendChild(el("p", { class: "small muted login-note" },
+      "Use the management key from your Compose file or .env, or check the Docker Compose logs if no key was configured."));
     wrap.appendChild(card);
     replaceMain(wrap);
     keyInput.focus();
