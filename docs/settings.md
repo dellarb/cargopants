@@ -30,9 +30,11 @@ These go in `.env`, beside `compose.yaml`.
 | `PLATFORM_IMAGE` | Built from source | The image to run. Use a version tag to choose when you upgrade |
 | `PLATFORM_DATA_PATH` | `./data` | The folder that holds everything |
 | `PLATFORM_HTTP_PORT` | `8080` | The port your proxy sends to, on this machine only |
-| `PLATFORM_MEM_LIMIT` | `3g` | Memory for Cargo Pants and all apps together. [How much?](limits.md#size-your-server) |
-| `PLATFORM_CPUS` | `2` | CPUs for everything |
 | `PLATFORM_PIDS_LIMIT` | `2048` | Threads for everything. Raise it if you keep more than about 60 apps awake |
+
+`PLATFORM_MEM_LIMIT` (`3g`) and `PLATFORM_CPUS` (`2`) only take effect if you add the optional
+[container resource limits](limits.md#optional-container-resource-limits) to your Compose file. The supplied
+`compose.yaml` sets neither, so the container may use the whole host.
 
 ### Network
 

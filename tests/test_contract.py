@@ -185,8 +185,13 @@ class ComposeNativeBootstrap(unittest.TestCase):
         platform = self.platform["platform"]
         self.assertEqual(platform["restart"], "unless-stopped")
         self.assertEqual(platform["healthcheck"]["test"], ["CMD", "/usr/local/bin/gateway", "healthcheck"])
-        for limit in ("mem_limit", "memswap_limit", "cpus", "pids_limit", "ulimits", "logging"):
+        for limit in ("pids_limit", "ulimits", "logging"):
             self.assertIn(limit, platform)
+        # No default CPU or memory cap: the file must work on a 1-vCPU host.
+        for unbounded in ("mem_limit", "memswap_limit", "cpus"):
+            self.assertNotIn(unbounded, platform)
+        self.assertNotIn("PLATFORM_CPUS", (cc.ROOT / "compose.yaml").read_text())
+        self.assertNotIn("PLATFORM_MEM_LIMIT", (cc.ROOT / "compose.yaml").read_text())
 
     def test_exactly_one_service_no_initializer(self):
         for services in self._both():

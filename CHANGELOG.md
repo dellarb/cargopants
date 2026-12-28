@@ -21,6 +21,9 @@ release tag.
 
 ## V1 candidate (decisions D1–D151)
 
+- **No default container CPU or memory cap.** The supplied `compose.yaml` no longer sets `mem_limit`,
+  `memswap_limit` or `cpus`, so it runs on a 1-vCPU host. Cargo Pants' own limits still apply; operators
+  who want a cap can add the [optional Compose limits](docs/limits.md#optional-container-resource-limits).
 - **One address setting (D151).** `BASE_DOMAIN=mydomain.com` puts apps at `app1.mydomain.com` and the dashboard at
   `cargopants.mydomain.com`, so one wildcard covers everything. `MANAGEMENT_HOST` is now optional. Installs that
   already set it don't change. With neither set, the local address is now `cargopants.localhost` instead of

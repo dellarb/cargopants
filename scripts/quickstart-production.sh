@@ -21,8 +21,11 @@
 #   PLATFORM_ENV_FILE    default .env
 #   PLATFORM_IMAGE       a published image to pull instead of building
 #   PLATFORM_HTTP_PORT   default 8080 (published on loopback only)
-#   PLATFORM_MEM_LIMIT / PLATFORM_CPUS / PLATFORM_PIDS_LIMIT
-#                        passed through to Compose (see docs/limits.md)
+#   PLATFORM_MEM_LIMIT / PLATFORM_CPUS
+#                        only used by optional container limits added to
+#                        compose.yaml (see docs/limits.md); written to the
+#                        env file when given
+#   PLATFORM_PIDS_LIMIT  passed through to Compose (see docs/settings.md)
 #   COMPOSE_PROJECT_NAME passed through to Compose
 #
 # The PLATFORM_* values given are written to a newly created env file.

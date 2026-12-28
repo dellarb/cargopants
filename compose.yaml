@@ -63,19 +63,10 @@ services:
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETPCAP, SETUID]
     security_opt: [no-new-privileges:true]
-    # Conservative outer bounds for the single container (gateway plus
-    # every worker it runs). There is no default worker cap: unless you
-    # configure max_active_workers via the host settings API, these
-    # container bounds are what constrain worker count — see
-    # docs/limits.md. The memory defaults cover roughly 512 MiB of
-    # gateway overhead plus 256 MiB per worker slot (3 GiB total, about
-    # ten slots); raise PLATFORM_MEM_LIMIT for larger fleets, or set a
-    # worker cap this bound can hold (the dashboard's Host page suggests
-    # one). Setting the swap bound equal to
-    # the memory bound disables swap growth beyond it.
-    mem_limit: ${PLATFORM_MEM_LIMIT:-3g}
-    memswap_limit: ${PLATFORM_MEM_LIMIT:-3g}
-    cpus: ${PLATFORM_CPUS:-2}
+    # No default CPU or memory cap: the container may use the whole host, so
+    # this file works on a 1-vCPU host. Cargo Pants' own limits (per-app
+    # memory, max apps running, threads per app) still apply; optional
+    # container resource limits are in docs/limits.md.
     # Each app is held to 256 threads, so one app cannot use these up (D131).
     pids_limit: ${PLATFORM_PIDS_LIMIT:-2048}
     # Every open realtime stream costs the gateway two descriptors (D91). The gateway raises

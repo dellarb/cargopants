@@ -154,11 +154,12 @@ container for one mitigation (D49).
 
 ## Container bounds and health
 
-- The memory, CPU and PID bounds in `compose.yaml` cover the gateway and every worker. There is no default
-  worker cap (D54), so without **Max apps running** these bounds are what limit workers. A worker's threads
-  count against `pids_limit`: allow about `128 + 32 ×` the apps awake. The kernel holds each app to 256
-  threads by its uid across the whole machine, so two installations on one Docker host share that count
-  for apps with the same uid (D131).
+- The PID bound in `compose.yaml` covers the gateway and every worker, and workers count against
+  `pids_limit`: allow about `128 + 32 ×` the apps awake. There is no default worker cap (D54), so without
+  **Max apps running** the PID bound and the host's own resources are what limit workers. The supplied file
+  sets no CPU or memory cap; [optional container limits](../limits.md#optional-container-resource-limits)
+  cover those. The kernel holds each app to 256 threads by its uid across the whole machine, so two
+  installations on one Docker host share that count for apps with the same uid (D131).
 - Four release uploads at once can hold up to 256 MiB of archive bodies, plus parsing. A fifth gets `503`.
 - The healthcheck runs the gateway binary, which requests its own discovery document on the management
   hostname and succeeds only on `200`. It probes the management listener when there is one.

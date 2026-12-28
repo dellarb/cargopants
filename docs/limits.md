@@ -5,18 +5,31 @@
 Allow **512 MiB for Cargo Pants, plus 256 MiB for each app awake at the same time**. Sleeping apps use no
 memory.
 
-| Apps awake | `PLATFORM_MEM_LIMIT` |
-| --- | --- |
-| About 10 | `3g`, the default |
-| About 14 | `4g` |
-| About 30 | `8g` |
-
-If the total goes over this limit, the whole container can restart. To prevent that, set
-**Host Settings → Max apps running**; the page suggests a number. When it is reached, the app idle longest
-is put to sleep. If none is idle, new visitors to a sleeping app get a "try again" error.
+The supplied `compose.yaml` has no CPU or memory cap on the container, so it runs as-is on a 1-vCPU host
+and gives the platform whatever the machine has. Set **Host Settings → Max apps running** to bound the
+apps awake at once; the page suggests a number from the memory available. When it is reached, the app idle
+longest is put to sleep. If none is idle, new visitors to a sleeping app get a "try again" error.
 
 Allow more for big uploads and backups. On disk, keep enough free space for a full copy of your largest
 app.
+
+### Optional: container resource limits
+
+Advanced operators who want Docker to cap the whole container can add the Compose limits below, or put
+the variables in `.env`. Without them the container may use everything on the host. If the container goes
+over its memory cap, it can restart.
+
+```yaml
+    mem_limit: ${PLATFORM_MEM_LIMIT:-3g}
+    memswap_limit: ${PLATFORM_MEM_LIMIT:-3g}
+    cpus: ${PLATFORM_CPUS:-2}
+```
+
+| Apps awake | `PLATFORM_MEM_LIMIT` |
+| --- | --- |
+| About 10 | `3g` |
+| About 14 | `4g` |
+| About 30 | `8g` |
 
 ## What Cargo Pants allows
 
