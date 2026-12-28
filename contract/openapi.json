@@ -203,7 +203,7 @@
         ],
         "operationId": "createSession",
         "summary": "Exchange a host key for a dashboard session (D10).",
-        "description": "Sessions expire after 30 minutes idle, eight hours total or a gateway restart. Interactive activity is tracked in memory.",
+        "description": "Sessions expire after 24 hours idle or seven days total, and survive a gateway restart. Interactive activity is saved at most once a minute.",
         "x-status": "implemented",
         "x-phase": 7,
         "x-scopes": [
@@ -7747,7 +7747,7 @@
           },
           "idle_timeout_seconds": {
             "type": "integer",
-            "const": 1800
+            "const": 86400
           }
         }
       },

@@ -143,7 +143,7 @@ class DashboardServing(unittest.TestCase):
 
 class DashboardSessions(unittest.TestCase):
     """D10 against the real gateway binary and its real platform database: the
-    session ends on gateway restart, idle expiry, logout and key revocation, and an
+    session survives a gateway restart and ends on idle expiry, logout and key revocation, and an
     ordinary TLS proxy needs no setting (defaults, no trusted proxies)."""
 
     def test_session_lifecycle_with_default_settings(self):
@@ -181,16 +181,13 @@ class DashboardSessions(unittest.TestCase):
             s, _, b = gw.api("PATCH", "/api/v1/host/settings", {"max_active_workers": 6}, headers=read)
             self.assertEqual((s, b["max_active_workers"]), (200, 6))
 
-            # Idle clocks are process-local. A restart invalidates the old cookie.
+            # A restart keeps the session.
             gw.stop()
             gw.start()
             s, _, info = gw.api("GET", "/api/v1/info", key=None, headers=read)
-            self.assertEqual((s, code(info)), (401, "session_expired"))
-            s, hd, body = gw.api("POST", "/api/v1/sessions", {"key": BOOTSTRAP}, key=None)
-            self.assertEqual(s, 201)
-            read = {"Cookie": hd["set-cookie"].split(";")[0]}
+            self.assertEqual((s, info["caller"]["via"]), (200, "session"))
 
-            # Idle expiry from the initial login timestamp.
+            # Idle expiry from the saved activity timestamp.
             with gw.db() as c:
                 c.execute("UPDATE sessions SET last_seen_at = '2000-01-01T00:00:00Z'")
             s, hd, b = gw.api("GET", "/api/v1/apps", key=None, headers=read)

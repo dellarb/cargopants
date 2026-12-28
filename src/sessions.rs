@@ -19,9 +19,11 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use sha2::{Digest, Sha256};
 
 /// Absolute lifetime; never extended (D10).
-pub const ABSOLUTE_LIFETIME_SECONDS: i64 = 8 * 3600;
+pub const ABSOLUTE_LIFETIME_SECONDS: i64 = 7 * 24 * 3600;
 /// Idle timeout (D10).
-pub const IDLE_TIMEOUT_SECONDS: i64 = 30 * 60;
+pub const IDLE_TIMEOUT_SECONDS: i64 = 24 * 3600;
+/// Activity is saved at most this often, to avoid a disk write per request (D10).
+pub const TOUCH_INTERVAL_SECONDS: i64 = 60;
 
 const TOKEN_LEN: usize = 43; // 32 bytes, base64url without padding
 

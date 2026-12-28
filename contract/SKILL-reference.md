@@ -813,8 +813,8 @@ key**. That is the whole login: the dashboard exchanges the key once at
 `403 forbidden_scope`) for an `HttpOnly; SameSite=Strict; Path=/` session
 cookie (plain `cargopants_session` by default; `Secure` and `__Host-` named when `COOKIE_SECURE=true`)
 and forgets the key. Nothing is written to browser storage and no key ever
-appears in a URL or a log. A session ends after **8 hours** at most or
-**30 minutes** without a request, on `DELETE /api/v1/sessions/current`
+appears in a URL or a log. A session ends after **7 days** at most or
+**24 hours** without a request, on `DELETE /api/v1/sessions/current`
 (sign out), or when its key is revoked or expires; the API then answers
 `401 session_expired` and clears the cookie. Reloading the page resumes a
 live session. The UI grants nothing by itself; every button is an API call

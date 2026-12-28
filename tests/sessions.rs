@@ -544,10 +544,10 @@ async fn sessions_expire_when_idle_absolute_or_their_key_goes() {
     let (a, _) = login(&h, BOOTSTRAP).await;
     let mut passive = a.headers(false);
     passive.push(("X-Session-Activity", "passive".into()));
-    set("last_seen_at", -(29 * 60));
+    set("last_seen_at", -(23 * 3600));
     let last_seen = || {
         h.p.db.with(|c| {
-            c.query_row("SELECT last_seen_at FROM current_sessions", [], |r| {
+            c.query_row("SELECT last_seen_at FROM sessions", [], |r| {
                 r.get::<_, String>(0)
             })
             .unwrap()
@@ -559,12 +559,12 @@ async fn sessions_expire_when_idle_absolute_or_their_key_goes() {
     assert_eq!(last_seen(), before);
     assert_eq!(get(&a).await.0, StatusCode::OK);
     assert_ne!(last_seen(), before);
-    let durable: String = h.p.db.with(|c| {
-        c.query_row("SELECT last_seen_at FROM main.sessions", [], |r| r.get(0))
-            .unwrap()
-    });
-    assert_eq!(durable, before, "activity must stay in memory");
-    set("last_seen_at", -(31 * 60));
+    // Saved at most once a minute (D10).
+    set("last_seen_at", -30);
+    let recent = last_seen();
+    assert_eq!(get(&a).await.0, StatusCode::OK);
+    assert_eq!(last_seen(), recent);
+    set("last_seen_at", -(25 * 3600));
     let (s, _, b) = req(&h.shared, MGMT, "GET", "/api/v1/apps", &passive, None).await;
     assert_eq!((s, code(&b)), (StatusCode::UNAUTHORIZED, "session_expired"));
     assert_eq!(
@@ -573,7 +573,7 @@ async fn sessions_expire_when_idle_absolute_or_their_key_goes() {
         "the row is gone for good"
     );
 
-    // Absolute: 8 hours, however active.
+    // Absolute: 7 days, however active.
     let (b2, _) = login(&h, BOOTSTRAP).await;
     set("expires_at", -1);
     let (s, _, b) = get(&b2).await;
@@ -588,7 +588,7 @@ async fn sessions_expire_when_idle_absolute_or_their_key_goes() {
         .unwrap()
     });
     let life = db::parse_time(&exp).unwrap() - db::parse_time(&seen).unwrap();
-    assert!((life.whole_seconds() - 8 * 3600).abs() <= 2, "{life}");
+    assert!((life.whole_seconds() - 7 * 24 * 3600).abs() <= 2, "{life}");
     assert_eq!(get(&c).await.0, StatusCode::OK);
 
     // Revoking the key ends the session at once.

@@ -1139,7 +1139,8 @@ async fn resolve_session(
             ));
         }
     }
-    if !passive && last_seen != Some(now) {
+    let stale = time::Duration::seconds(sessions::TOUCH_INTERVAL_SECONDS);
+    if !passive && last_seen.is_some_and(|t| t + stale <= now) {
         let id = row.id.clone();
         p.db.run(move |c| db::touch_session(c, &id, &db::fmt(now)))
             .await?;

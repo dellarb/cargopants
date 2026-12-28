@@ -1184,23 +1184,6 @@ pub fn storage_samples(
     .collect()
 }
 
-/// D10: one connection owns all idle clocks. Keep the durable session row
-/// for key/grant cascades. A replaced baseline invalidates its memory overlay.
-pub fn start_sessions(c: &Connection) -> rusqlite::Result<()> {
-    c.execute_batch("
-        DELETE FROM sessions;
-        ATTACH DATABASE ':memory:' AS activity;
-        CREATE TABLE activity.touches(id TEXT PRIMARY KEY, baseline TEXT NOT NULL, seen TEXT NOT NULL);
-        CREATE TEMP TRIGGER forget_touch AFTER DELETE ON main.sessions
-        BEGIN DELETE FROM touches WHERE id=OLD.id; END;
-        CREATE TEMP VIEW current_sessions AS
-          SELECT s.id,s.token_hash,s.key_id,s.created_at,s.expires_at,
-                 coalesce(t.seen,s.last_seen_at) AS last_seen_at
-          FROM main.sessions s LEFT JOIN activity.touches t
-            ON t.id=s.id AND t.baseline=s.last_seen_at;
-    ")
-}
-
 pub fn insert_session(
     c: &Connection,
     id: &str,
@@ -1212,7 +1195,7 @@ pub fn insert_session(
     // Expired rows are only garbage; clear them as new sessions arrive.
     let idle_cutoff = fmt(now() - Duration::seconds(crate::sessions::IDLE_TIMEOUT_SECONDS));
     c.execute(
-        "DELETE FROM sessions WHERE id IN (SELECT id FROM current_sessions WHERE expires_at <= ?1 OR last_seen_at <= ?2)",
+        "DELETE FROM sessions WHERE expires_at <= ?1 OR last_seen_at <= ?2",
         params![stamp, idle_cutoff],
     )?;
     c.execute(
@@ -1225,7 +1208,7 @@ pub fn insert_session(
 pub fn session_by_hash(c: &Connection, hash: &str) -> rusqlite::Result<Option<SessionRow>> {
     let Some((id, key_id, created_at, expires_at, last_seen_at)) = c
         .query_row(
-            "SELECT id,key_id,created_at,expires_at,last_seen_at FROM current_sessions WHERE token_hash = ?1",
+            "SELECT id,key_id,created_at,expires_at,last_seen_at FROM sessions WHERE token_hash = ?1",
             [hash],
             |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
@@ -1244,9 +1227,7 @@ pub fn session_by_hash(c: &Connection, hash: &str) -> rusqlite::Result<Option<Se
 
 pub fn touch_session(c: &Connection, id: &str, at: &str) -> rusqlite::Result<()> {
     c.execute(
-        "INSERT INTO activity.touches(id,baseline,seen)
-         SELECT id,last_seen_at,?2 FROM sessions WHERE id=?1
-         ON CONFLICT(id) DO UPDATE SET baseline=excluded.baseline,seen=max(seen,excluded.seen)",
+        "UPDATE sessions SET last_seen_at = ?2 WHERE id = ?1",
         params![id, at],
     )?;
     Ok(())
@@ -1307,7 +1288,7 @@ pub fn consume_admin_grant(
         .query_row(
             &format!(
                 "SELECT g.id, s.expires_at FROM admin_grants g \
-                 JOIN current_sessions s ON s.id = g.session_id JOIN keys k ON k.id = s.key_id \
+                 JOIN sessions s ON s.id = g.session_id JOIN keys k ON k.id = s.key_id \
                  WHERE g.code_hash = ?3 AND g.app_id = ?4 AND g.used_at IS NULL \
                  AND g.code_expires_at > ?1 AND {GRANT_SESSION_LIVE}"
             ),
@@ -1343,7 +1324,7 @@ pub fn admin_grant_valid(
     c.query_row(
         &format!(
             "SELECT 1 FROM admin_grants g \
-             JOIN current_sessions s ON s.id = g.session_id JOIN keys k ON k.id = s.key_id \
+             JOIN sessions s ON s.id = g.session_id JOIN keys k ON k.id = s.key_id \
              WHERE g.cookie_hash = ?3 AND g.app_id = ?4 AND g.expires_at > ?1 \
              AND {GRANT_SESSION_LIVE}"
         ),
@@ -1364,7 +1345,7 @@ pub fn admin_grant_actor(
     c.query_row(
         &format!(
             "SELECT s.id, s.key_id FROM admin_grants g \
-             JOIN current_sessions s ON s.id = g.session_id JOIN keys k ON k.id = s.key_id \
+             JOIN sessions s ON s.id = g.session_id JOIN keys k ON k.id = s.key_id \
              WHERE g.cookie_hash = ?3 AND g.app_id = ?4 AND g.expires_at > ?1 \
              AND {GRANT_SESSION_LIVE}"
         ),
@@ -3807,7 +3788,6 @@ mod tests {
         let mut c = Connection::open_in_memory().unwrap();
         c.pragma_update(None, "foreign_keys", "ON").unwrap();
         migrate(&mut c).unwrap();
-        start_sessions(&c).unwrap();
         c
     }
     const MGMT: &str = "manage.example.test";

@@ -40,7 +40,7 @@ required key switch. App-key discovery is independent of switches.
 | GET | /openapi.json | ✓ | – | – | 1 | static contract; credentials ignored | |
 | GET | /SKILL.md | ✓ | – | – | 1 | static guide; credentials ignored | |
 | GET | /SKILL-reference.md | ✓ | – | – | 1 | static guide; credentials ignored | |
-| POST | /api/v1/sessions | ✓ | – | – | 7 | host key required, session ends on gateway restart (D10) | |
+| POST | /api/v1/sessions | ✓ | – | – | 7 | host key required, session survives a gateway restart (D10) | |
 | DELETE | /api/v1/sessions/current | – | ✓ | – | 7 | session cookie + CSRF token only; a bearer caller has no session (`401 unauthorized`) | |
 | GET | /api/v1/host/settings | – | ✓ | – | 1 | | |
 | PATCH | /api/v1/host/settings | – | ✓ | – | 1 | atomic app-base move, 16 names per app (D51) | |

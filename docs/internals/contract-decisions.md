@@ -590,7 +590,7 @@ the row as an ordinary key. See [key lifecycle and restrictions](../reference/cr
 Use one environment variable for operator-supplied sign-in (D45).
 The retired bootstrap variable is ignored with a warning on existing installs.
 On a fresh install with only the old variable, startup names the replacement
-instead of silently choosing another credential. Adoption preserves the key ID. The usual session expiry on restart applies (D10). D139 covers an unconfigured first run.
+instead of silently choosing another credential. Adoption preserves the key ID. D139 covers an unconfigured first run.
 
 The repository supplies one hardened Compose file for both source builds
 and published images. The README shows a minimal local trial (D128).
@@ -628,16 +628,18 @@ and published images. The README shows a minimal local trial (D128).
   body, never a URL.
 - Session token: 32 random bytes; only its hash is stored. Cookie:
   `HttpOnly; SameSite=Strict; Path=/`, plus `Secure` and the `__Host-` name
-  when `COOKIE_SECURE=true` (default is `false`, D128). Absolute lifetime 8 h, idle
-  timeout 30 min, no refresh beyond the absolute lifetime.
+  when `COOKIE_SECURE=true` (default is `false`, D128). Absolute lifetime 7 days, idle
+  timeout 24 h, no refresh beyond the absolute lifetime.
 - The response carries a `csrf_token`. Every cookie-authenticated request
   other than `GET`/`HEAD` must send it in `X-CSRF-Token` and, if an `Origin`
   header is present, it must equal the management origin; otherwise
   `403 csrf_failed`. Bearer-authenticated requests are not cookie-based and
   need no CSRF token. If both are present, the bearer key wins and the
   cookie is ignored.
-- A session dies on gateway restart, when it expires, on `DELETE /api/v1/sessions/current`, or
-  when its key is revoked or expires.
+- A session survives a gateway restart. It dies when it expires, on
+  `DELETE /api/v1/sessions/current`, or when its key is revoked or expires. Activity
+  is saved to the platform DB at most once a minute, so the idle deadline can
+  arrive up to a minute early.
 - Automatic dashboard refreshes use `GET /api/v1/apps` with
   `X-Session-Activity: passive`. The request checks session and key validity
   without resetting the idle timeout. Interactive requests refresh the idle
@@ -1305,7 +1307,7 @@ apps and falls back to normal login; since D119 that sign-in uses the managed su
   `Strict` cookies from every request of such a chain). The value is a second random token;
   only its hash is stored.
 - **Lifetime.** 30 minutes from redemption, never past the issuing session's absolute
-  expiry, and only while that session is neither expired nor idle (D10: 30 minutes without a
+  expiry, and only while that session is neither expired nor idle (D10: 24 hours without a
   dashboard request) and its key is still live **and still a host key**: redemption and
   every later validation re-check the key's current scope, so a key edited down from host
   scope (D67) after minting or redeeming stops backing its code and its grant cookie at

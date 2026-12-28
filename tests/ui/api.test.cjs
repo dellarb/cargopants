@@ -152,7 +152,7 @@ test("session login against a build without the endpoints fails honestly", async
 test("session transport sends CSRF on writes only and logs out via DELETE", async () => {
   const fetchImpl = stubFetch(async (path, init) => {
     if (path === "/api/v1/sessions" && init.method === "POST") {
-      return jsonResponse(201, { csrf_token: "csrf-1", expires_at: "2999-01-01T00:00:00Z", idle_timeout_seconds: 1800 });
+      return jsonResponse(201, { csrf_token: "csrf-1", expires_at: "2999-01-01T00:00:00Z", idle_timeout_seconds: 86400 });
     }
     if (path === "/api/v1/info") return jsonResponse(200, hostInfo());
     return jsonResponse(200, {});

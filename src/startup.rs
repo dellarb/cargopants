@@ -121,7 +121,6 @@ pub async fn build(
     for (id, uid) in db::assign_missing_uids(&mut conn).context("assigning app identities")? {
         eprintln!("isolation: app {id} assigned identity {uid}");
     }
-    db::start_sessions(&conn)?;
     let db = Db::new(conn);
 
     let crypto = match verified {
