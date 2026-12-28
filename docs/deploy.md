@@ -19,7 +19,7 @@ Both commands can run an [optional local build](cli.md#optional-local-build).
 
 ## From the dashboard
 
-1. Choose **New app** and name it. The name becomes the address.
+1. Choose **New app** and name it. The name becomes the [address](addresses.md) and can't be changed.
 2. Choose **Upload my files** and drop in your project folder or a ZIP.
 3. Leave **Deploy it straight away** on, and choose **Upload**.
 
@@ -38,16 +38,7 @@ dashboard writes it for you when you drop a folder.
 In **New app**, choose **Hand it to an agent**. You get a prompt with a key that only opens that app.
 Paste it to your agent and it does the rest.
 
-For an app you already have, or an agent that may create its own, make a key under **Keys**:
-
-| Permission | Lets the key |
-| --- | --- |
-| Upload code | Stage a release for you to deploy |
-| Deploy & manage | Put releases live, set variables, read logs |
-| Data access | Read and write every ordinary record, past the app's own rules |
-| Create apps | Make new apps and manage those |
-
-Code that a key deploys can reach that app's data, whatever the other switches say.
+For an app you already have, or to choose exactly what the agent may do, [make a key](keys.md#make-a-key-for-an-agent).
 
 ## From CI or a script
 
@@ -62,12 +53,12 @@ until each one is set.
 
 ## Undo a deploy
 
-If a new release fails to start, the gateway tries the previous release once.
+If a new release fails to start, Cargo Pants tries the previous one once.
 [Check the outcome](troubleshooting.md#apps) before assuming the app is back online.
-To switch code later, choose **Rollback** beside an older release. Migrations stay applied.
-To recover data too, [restore a backup](backup-and-upgrade.md#restore-an-app) that includes it.
+To switch code later, choose **Rollback** beside an older release. Database changes it made stay.
+To recover data too, [restore a backup](backups.md#restore-an-app) that includes it.
 
 ## What's different from running PocketBase yourself
 
 Apps can't start other programs, change file permissions, create links or reach your private network
-unless you allow it. The [full list](reference/production.md#what-differs-from-stock-pocketbase) is short.
+unless you allow it. The [full list](limits.md#what-differs-from-stock-pocketbase) is short.

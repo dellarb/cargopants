@@ -1,8 +1,8 @@
-# Operations reference
+# Isolation and the data directory
 
-Details behind the [production guide](production.md): isolation, the data
-directory, sizing, health and logs. You need none of this for an ordinary
-install.
+How apps are kept apart, and what the container does to `/data` at start. For contributors, security
+reviewers and unusual hosts. An ordinary install needs none of this: see [settings](../settings.md) and
+[limits](../limits.md).
 
 ## Isolation
 
@@ -25,8 +25,8 @@ base controls and reports Landlock `unavailable`, `standard` reports it
 the host does offer ABI ≥ 6 or newer. Without Landlock, workers can see
 each other's process metadata. The shipped Compose file restricts `/dev/shm`
 to root. See [shared memory](#devshm-isolation) and the
-[threat model](../internals/threat-model.md#deep-inspection-without-landlock) for details.
-Only native AMD64 is supported. A successful host probe alone does not
+[threat model](threat-model.md#deep-inspection-without-landlock) for details.
+Isolation is tested on native AMD64 only. A successful host probe alone does not
 establish compatibility with all container profiles.
 
 ## Data directory, ownership and user namespaces
@@ -97,7 +97,7 @@ lookups stay visible in every mode. Hiding `/proc` needs `hidepid` or a PID
 namespace per worker, which need `CAP_SYS_ADMIN`; the platform will not ask for
 it. If apps on one instance must not learn of each other, use `isolation:
 strict` on a Landlock-capable kernel and separate instances per trust group
-(D68, [threat model](../internals/threat-model.md#residual-exposure)).
+(D68, [threat model](threat-model.md#residual-exposure)).
 
 <a id="devshm-isolation"></a>
 
@@ -147,108 +147,19 @@ temporary directory. Do not add a `tmpfs:` entry for `/tmp`.
 This is not a general IPC guarantee either way: POSIX and SysV IPC, `/proc`
 metadata, world-readable image files and any host directory you share with
 another container are outside even the Landlock layer. See
-[residual exposure](../internals/threat-model.md#residual-exposure). Do not add
+[residual exposure](threat-model.md#residual-exposure). Do not add
 `CAP_SYS_ADMIN`, a mount namespace, `privileged: true` or a `--shm-size` mount
 to work around it: none of them changes this, and all of them widen the
 container for one mitigation (D49).
 
-## Resource and PID limits
+## Container bounds and health
 
-For example, eight active workers at 256 MiB each plus 512 MiB for the
-gateway need about 2.5 GiB and a budget of 384 threads. The default 3 GiB
-and 2,048 threads leave some headroom. Measure peak usage during uploads
-and backups before increasing the worker count. Set **Max apps running**
-in Host settings if you need a cap. The default is uncapped.
-
-The Compose file sets conservative outer bounds for the single
-container (gateway plus every worker it supervises). They are starting
-points to size with your host settings, not a promise that any value
-fits every workload:
-
-| Setting | Compose field | Default | Sizing guidance |
-| --- | --- | --- | --- |
-| Memory | `mem_limit`, `memswap_limit` (equal: no swap beyond the bound) | `3g` (`PLATFORM_MEM_LIMIT`) | There is no default worker cap (D54): unless the operator configures `max_active_workers`, the platform imposes no worker-count limit and this container bound is what constrains workers. When a cap is configured, budget roughly 512 MiB of gateway overhead plus 256 MiB per active worker slot: `512 MiB + 256 MiB × max_active_workers`; size `PLATFORM_MEM_LIMIT` for the workers you actually expect (or set a cap the bound can hold) — an outer bound below the workers' combined demand lets the kernel OOM-kill the whole container, gateway included. Per-app `PLATFORM_MEMORY_LIMIT` (reactive, via the host/app settings in the API) is the finer-grained control inside this bound. |
-| CPU | `cpus` | `2` (`PLATFORM_CPUS`) | A starting throttle covering gateway plus workers; raise it on larger hosts or with higher worker caps. |
-| Processes/threads | `pids_limit` | `2048` (`PLATFORM_PIDS_LIMIT`) | Each Go worker carries multiple OS threads, which count against the PID limit. Budget at least roughly `128 + 32 ×` the workers you expect (`max_active_workers` when a cap is configured); raise it on busy hosts, since with no cap configured the PID limit is one of the real bounds on worker count. The kernel holds each app to 256 threads (D131). It counts them by the app's uid across the whole machine, so two installations on one Docker host share the count for apps with the same uid. |
-
-Four concurrent release uploads can hold up to 256 MiB of archive bodies
-plus parsing and extraction overhead. A fifth receives HTTP 503. Include
-this traffic when sizing the gateway. Shutdown signals workers in parallel.
-
-Setting or unsetting the worker cap happens through the management API
-host settings (`PATCH /api/v1/host/settings` with `max_active_workers`
-or `null`); Compose cannot see that value, which is why the formula above
-ties the two together manually. With a cap set and saturated, a scheduled
-wake can miss its run (no replay); with no cap, only container/host
-resources (this table) limit how many workers run. Check the live effect with
-`docker compose ps` and the container's
-inspected limits rather than assuming an override landed.
-
-## Restart, health and logs
-
-- **Restart policy:** `restart: unless-stopped`. The container comes
-  back after a host reboot or Docker daemon restart by itself, but an
-  operator's manual `docker compose stop` is respected (it is not
-  restarted until started again). `stop_grace_period: 30s` gives the
-  gateway's signal handler time to stop workers before Docker escalates
-  to SIGKILL.
-- **Healthcheck:** every 30s the gateway binary already in the image
-  (`gateway healthcheck`, no new packages and no shell HTTP client)
-  requests its anonymous discovery document on the management hostname
-  via loopback and succeeds only on a `200` answer — so `healthy` means
-  "listening and routing the management host", not merely "process
-  alive". A 30s start period covers first-boot database opening on a
-  slow host; three failed checks mark the container `unhealthy`.
-  Worker health is reported separately per app through the API.
-- **Docker logs:** bounded to `10m × 5` files (`json-file`, 50 MiB
-  retained per container). The platform's own per-app log retention
-  (host settings) is separate and is what the API/dashboard serves.
-- **Host log and syslog (D120).** The dashboard's top-bar **Logs** page shows host-level
-  events (start and stop, sign-ins, key, app and settings changes, and every app's start, stop,
-  crash and eviction with its reason), bounded by the same host log settings. Each entry is also
-  a JSON line on the container's stdout, so `docker compose logs platform` shows it and a Docker
-  logging driver forwards it. For syslog, replace the `json-file` driver in the Compose file
-  with `driver: syslog` and `options: {syslog-address: "udp://127.0.0.1:514"}`; the platform
-  itself sends no syslog protocol.
-- **Two log sources.** The dashboard's Logs tab shows the platform log
-  (worker output and lifecycle entries, bounded by the host settings) and, on
-  its second sub-tab, PocketBase's own log read from the app's
-  `pb_data/auxiliary.db` (`_logs`). The second is host-only, read-only and bounded in size, time and
-  concurrency, and it runs under the app's own identity rather than the
-  supervisor's (D82), so it leaves no file the app cannot open; it redacts only
-  the app's current secret values (see D74 for what
-  that cannot catch, such as a secret rotated since the line was written):
-  PocketBase owns that table and prunes it with its own `logs.maxDays` (5 days
-  by default in the stock runtime), so its bound is not the platform's and
-  clearing the platform log does not clear it. Those bytes live in `pb_data`
-  and count as app data against the storage allowance (D74).
-
-## Managed mail (D108)
-
-Optional and off by default. In **Host → Email** save one authenticated TLS upstream (implicit TLS
-on 465, otherwise STARTTLS) and one From address the upstream permits, then **Send test email**.
-An app's **Settings → Email** can then switch to host mail, which replaces its own SMTP settings;
-switching off disables them. Apps never hold the upstream credential: they send to a relay on
-`127.0.0.1:2525` inside the container with their own revocable credential, and the gateway
-forwards each message synchronously from that From address. Nothing is queued: while the upstream
-is down, apps' sends fail visibly. No port is published and no Compose change is needed. For an
-upstream with a private CA, mount the bundle and set `SSL_CERT_FILE` to it for the gateway container.
-
-## Alerts (D134)
-
-In **Host → Notifications**, set up a webhook, Telegram, email, or any of the three. Each receives
-every alert: a crash or failed start, a failed deployment, a limit reached, low disk space, a failed
-or skipped backup, and a missed or failed scheduled job. Press **Test** after saving. To silence one
-app, switch off **Notifications** in its settings.
-
-- **Email** needs only recipients. It is sent through the managed mail account above.
-- **Slack, Mattermost and similar chat webhooks** show the `text` field, so their incoming-webhook URL
-  works as it is.
-- **ntfy**: use the topic URL (`https://ntfy.sh/<topic>`) and add these headers, which tell ntfy to
-  build its message from the JSON:
-
-  ```
-  X-Template: yes
-  X-Title: {{.title}}
-  X-Message: {{.message}}
-  ```
+- The memory, CPU and PID bounds in `compose.yaml` cover the gateway and every worker. There is no default
+  worker cap (D54), so without **Max apps running** these bounds are what limit workers. A worker's threads
+  count against `pids_limit`: allow about `128 + 32 ×` the apps awake. The kernel holds each app to 256
+  threads by its uid across the whole machine, so two installations on one Docker host share that count
+  for apps with the same uid (D131).
+- Four release uploads at once can hold up to 256 MiB of archive bodies, plus parsing. A fifth gets `503`.
+- The healthcheck runs the gateway binary, which requests its own discovery document on the management
+  hostname and succeeds only on `200`. It probes the management listener when there is one.
+- `stop_grace_period: 30s` gives the gateway time to stop its workers.

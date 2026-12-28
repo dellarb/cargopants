@@ -1,4 +1,4 @@
-//! The single home of every name derived from the product name (docs/reference/naming.md).
+//! The single home of every name derived from the product name (docs/internals/naming.md).
 //! Code takes the name from here and never spells it.
 
 pub const PRODUCT_NAME: &str = "Cargo Pants";

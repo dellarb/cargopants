@@ -132,7 +132,7 @@ than trusting archive directory entries.
   operation lock. Local ZIPs and downloads are plaintext. Optional remote
   storage uses the included Restic CLI and sealed connection credentials.
   Keep the repository password separately and use HTTPS for the REST service
-  ([remote recovery](../reference/backups.md#remote-restic-d106)).
+  ([remote recovery](../backups.md#send-backups-elsewhere)).
 - **Plaintext credentials.** Data includes the managed password and settings
   key, which unlocks mail and storage credentials. Variables includes secrets.
   Protect the mount, downloads and extracted files. A clone retains authentication
@@ -167,7 +167,7 @@ prevents two gateways on one data directory.
   an app hostname; authentication and scope still held. The edge must refuse a request
   whose authority differs from the TLS server name and refuse `CONNECT` (Caddy:
   `servers { strict_sni_host on }`). Keep the proxy configuration under review and run
-  the check in `reverse-proxy.md` after every change to it.
+  the check in `docs/proxy.md` after every change to it.
 - **Metadata is not isolation (D68).** Landlock ABI 6 has no stat, readlink or
   traversal right (verified against the kernel: filesystem rights end at bit
   15), and a worker must traverse the `0711` data root and `apps/` to reach its
@@ -176,7 +176,7 @@ prevents two gateways on one data directory.
   can be listed. App IDs are the public host labels, so existence is not a
   secret. The deployment trust model is: apps are isolated from each other, not
   invisible to each other; instances that must not learn of each other should be
-  separate ([production](../reference/operations.md#what-workers-can-still-see-without-landlock-trust-model)).
+  separate ([production](isolation.md#what-workers-can-still-see-without-landlock-trust-model)).
 - Without Landlock, a worker can see other workers' `/proc` metadata:
   cmdline (data paths, ports, UIDs and the `--encryptionEnv` *name*, no
   secret values — the launcher never passes a key in argv), status

@@ -1,4 +1,4 @@
-//! Operator configuration: the environment variables of docs/reference/naming.md, read once
+//! Operator configuration: the environment variables of docs/settings.md, read once
 //! at start (D116: bare, unprefixed names). Nothing else in the process environment
 //! is read.
 
@@ -49,7 +49,7 @@ pub const RETIRED_KEY_VAR: &str = "BOOTSTRAP_KEY";
 /// D139: the management hostname when none is set; apps answer on `<id>.` in front of it.
 pub const DEFAULT_MANAGEMENT_HOST: &str = "manage.localhost";
 
-/// The operator environment variables, in the order of docs/reference/naming.md.
+/// The operator environment variables. docs/settings.md lists each one (scripts/check.sh checks).
 pub const OPERATOR_VARS: &[&str] = &[
     "DATA_DIR",
     "LISTEN",

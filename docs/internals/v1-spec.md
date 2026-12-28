@@ -5,7 +5,7 @@ hostnames, data, releases and worker identity. A single operator chooses which a
 to host. The gateway treats app code as untrusted, even when the operator wrote it.
 
 The [API contract](../../contract/openapi.yaml) defines the wire format, the
-[permission matrix](../reference/permissions.md) defines caller access and the
+[permission matrix](permissions.md) defines caller access and the
 [state machine](state-machine.md) defines transitions and failure outcomes.
 [Design decisions](contract-decisions.md) explain the trade-offs behind these guarantees.
 
@@ -13,7 +13,7 @@ The [API contract](../../contract/openapi.yaml) defines the wire format, the
 
 Linux AMD64 is the native release baseline. The ARM64 image requires separate
 native validation. A runtime smoke test alone does not establish host support.
-See [production prerequisites](../reference/production.md#prerequisites).
+See [production prerequisites](../install.md).
 
 One container and one persistent bind mount provide the whole service. No Docker
 socket, external database or build service is required. The host supplies DNS and
@@ -31,7 +31,7 @@ distinct Linux users without usable capabilities. Filesystem permissions, seccom
 no-new-privileges and the socket broker are mandatory. Required isolation failures
 refuse startup. Auto mode adds Landlock when available. Strict mode requires it
 and standard mode disables it (D49). The server Compose file also restricts
-`/dev/shm` (D68). See [operations](../reference/operations.md).
+`/dev/shm` (D68). See [operations](isolation.md).
 
 The data mount holds the following durable state.
 
@@ -66,7 +66,7 @@ unless the operator supplies `MANAGEMENT_KEY`. A configured key is applied on
 every start. API changes must preserve a live, non-expiring host key (D3, D45,
 D139). Only token hashes persist. Dashboard sessions require host authority,
 expire and protect writes with CSRF checks. The server Compose configuration
-requires secure cookies. See [credentials and recovery](../reference/credentials.md).
+requires secure cookies. See [credentials and recovery](../keys.md).
 
 An app key addresses one app or an explicit set. Upload code, Deploy & manage
 and Data access are independent per app. Grants never combine across apps.
@@ -92,7 +92,7 @@ App variables and reserved `PLATFORM_` settings have separate validation.
 Secret values remain available to app code and are masked on read. Bulk updates
 commit atomically. Only runtime changes require a restart. A failed restart
 reports the persisted configuration and startup error (D11). See
-[configuration names](../reference/naming.md) and [deployment](../deploy.md).
+[configuration names](naming.md) and [deployment](../deploy.md).
 
 ## 4. Releases and activation
 
@@ -131,12 +131,12 @@ the app stays in maintenance while other apps can serve (D130).
 Ordinary requests, SSE and valid app WebSockets keep workers busy. Streams
 have separate limits and close when the worker stops. Management upgrades are
 refused. Trusted proxy settings govern forwarded addresses and native admin
-restrictions. See [reverse proxy](../reference/reverse-proxy.md).
+restrictions. See [reverse proxy](../proxy.md).
 
 The broker restricts outbound traffic to permitted destinations. Host defaults
 and app policy control public egress and optional LAN access (D35, D66, D109).
 Worker caps, storage reserves, request limits, process limits, resource samples
-and bounded logs are described in [operations](../reference/operations.md).
+and bounded logs are described in [operations](isolation.md).
 
 PocketBase executes scheduled jobs. By default the gateway keeps on-demand apps
 with known jobs awake. Optional scheduled sleep is best effort. Unknown timing
@@ -168,5 +168,5 @@ A confirmed restore can reconstruct missing release code. Restoring data restore
 its matching runtime. The previous state remains available until validation
 succeeds. Import creates a separate app or attaches an archive to an existing
 app for later restore. App-creating keys inherit host defaults on import (D142).
-See [backup policy and recovery](../reference/backups.md) and
-[whole-host backup](../backup-and-upgrade.md#back-up-the-whole-host).
+See [backup policy and recovery](../backups.md) and
+[whole-host backup](../backups.md#back-up-the-whole-server).

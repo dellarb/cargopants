@@ -23,7 +23,7 @@ DOCS = ROOT / "docs"
 
 
 def load_docs():
-    """Every guide by file name: the user pages, `reference/` and `internals/`."""
+    """Every guide by file name: the user pages and `internals/`."""
     return {p.name: p.read_text() for p in sorted(DOCS.rglob("*.md")) if p.name != "README.md"}
 
 
@@ -41,8 +41,8 @@ SPEC_CORE = [
     ("GET", "/SKILL.md"), ("GET", "/SKILL-reference.md"),
 ]
 
-# The product's earlier name is allowed only here, as a key prefix (docs/reference/naming.md).
-NAMING_ALLOWED_FILES = {"docs/reference/naming.md", "src/naming.rs"}
+# The product's earlier name is allowed only here, as a key prefix (docs/internals/naming.md).
+NAMING_ALLOWED_FILES = {"docs/internals/naming.md", "src/naming.rs"}
 LITERAL = re.compile("e" "sky", re.I)  # split so this file passes its own check
 
 
@@ -319,11 +319,11 @@ def check_decision_index(text):
     return problems
 
 
-def check_catalogue(versions, production, history):
+def check_catalogue(versions, upgrade, history):
     problems = []
-    for page, text in (("production", production), ("version history", history)):
+    for page, text in (("upgrade", upgrade), ("version history", history)):
         rows = re.findall(r"^\| (\d+\.\d+\.\d+) \| ([^|]+)", text, re.M)
-        offered = [v for v, status in rows if page == "production" or status.startswith("Supported")]
+        offered = [v for v, status in rows if page == "upgrade" or status.startswith("Supported")]
         if sorted(offered) != sorted(versions):
             problems.append(f"{page}: supported versions differ from pocketbase.lock")
     return problems
@@ -334,6 +334,28 @@ def check_permission_examples(files):
     return [f"{_rel(f)}: retired permission in request example" for f in files
             if f.suffix == ".md" and f.name not in ("decision-archive.md", "CHANGELOG.md")
             and retired.search(f.read_text())]
+
+
+def setting_names(config, compose, dashboard):
+    """Every setting a user can change: container variables, and the dashboard's field labels."""
+    known = config.split("pub const OPERATOR_VARS", 1)[1].split("];", 1)[0]
+    fields = dashboard.split("var PLATFORM_FIELDS = {", 1)[1].split("\n  };", 1)[0]
+    names = set(re.findall(r'"([A-Z_]+)"', known)) | set(re.findall(r"\$\{([A-Z_]+)", compose))
+    names |= set(re.findall(r"^    (PLATFORM_[A-Z_]+):", fields, re.M))
+    labels = re.findall(r'hostRow\("([^"]+)"', dashboard) + re.findall(r'label: "([^"]+)", kind:', fields)
+    return names, set(labels)
+
+
+def check_settings_page(config, compose, dashboard, page):
+    names, labels = setting_names(config, compose, dashboard)
+    return ([f"docs/settings.md: missing setting {n}" for n in sorted(names) if f"`{n}`" not in page]
+            + [f"docs/settings.md: missing setting {n!r}" for n in sorted(labels) if f"**{n}**" not in page])
+
+
+def check_user_pages(pages):
+    """Pages in docs/ itself are for users: decision numbers stay in docs/internals/."""
+    return [f"docs/{name}: decision number {ref} belongs in docs/internals/"
+            for name, text in pages.items() for ref in re.findall(r"\bD\d{1,3}\b", text)]
 
 
 def render(spec):
@@ -359,8 +381,11 @@ def all_checks():
             + check_decision_refs(list(docs.values()) + [spec_text], docs["contract-decisions.md"])
             + check_decision_index(docs["contract-decisions.md"])
             + check_catalogue(json.loads((ROOT / "pocketbase.lock").read_text())["versions"],
-                              docs["production.md"], (DOCS / "reference/pocketbase-versions/README.md").read_text())
+                              docs["upgrade.md"], (DOCS / "internals/pocketbase-versions/README.md").read_text())
             + check_permission_examples(files)
+            + check_settings_page((ROOT / "src/config.rs").read_text(), (ROOT / "compose.yaml").read_text(),
+                                  (ROOT / "src/dashboard/app.js").read_text(), docs["settings.md"])
+            + check_user_pages({p.name: p.read_text() for p in DOCS.glob("*.md")})
             + check_archive(docs["decision-archive.md"], docs["contract-decisions.md"])
             + check_naming(files) + check_links(files) + check_rendered(spec))
 

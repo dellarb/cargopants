@@ -1,42 +1,37 @@
 # Documentation
 
-## Get started
+## Start here
 
-1. [Try the sample locally](../README.md#quick-start) or [install a server with HTTPS](install.md).
-2. [Deploy your first app](deploy.md) from a folder, ZIP or the [CLI](cli.md).
-3. [Back up the app and host](backup-and-upgrade.md) before the next upgrade.
+1. [Install on a server](install.md), or [try it on your own machine](../README.md#quick-start)
+2. [Choose your addresses](addresses.md): `app1.cargo.mydomain.com` or `app1.mydomain.com`
+3. [Deploy an app](deploy.md)
+4. [Set up backups](backups.md)
 
-## Work with apps
+## Find a page
 
-| Task | Guide |
+| I want to | Read |
 | --- | --- |
-| Deploy, configure variables or roll back | [Dashboard and deployment](deploy.md) |
-| Build locally and push from a terminal | [CLI](cli.md) |
-| Hand an app to an agent | [Agent setup](deploy.md#with-an-agent) · [Agent guide](../contract/SKILL.md) |
-| Automate releases | [GitHub Actions](../examples/github-actions/README.md) · [curl workflow](../examples/curl-workflow.sh) |
-| Grant access | [Keys and rotation](reference/credentials.md) · [Permissions by operation](reference/permissions.md) |
+| Change what addresses my apps get | [Addresses](addresses.md) |
+| Set up Caddy, Nginx Proxy Manager or Cloudflare | [HTTPS proxy](proxy.md) |
+| Look up a setting | [Settings](settings.md) |
+| Deploy from a terminal | [CLI](cli.md) |
+| Give an agent or script access | [Keys](keys.md) |
+| Back up, restore or move to another server | [Backups](backups.md) |
+| Get alerts, read logs or send email from apps | [Alerts, logs and email](monitoring.md) |
+| Upgrade Cargo Pants or an app's PocketBase | [Upgrade](upgrade.md) |
+| Size a server, or see what apps can't do | [Limits](limits.md) |
+| Run my own PocketBase Go app | [Custom Go apps](../examples/custom-runtime/README.md) |
+| Deploy from GitHub Actions | [GitHub Actions](../examples/github-actions/README.md) |
+| Fix something | [Troubleshooting](troubleshooting.md) |
 
-## Operate a host
+Your server also serves its API description at `/openapi.json` and a guide for coding agents at
+`/SKILL.md`, both on the dashboard's address.
 
-| Task | Guide |
-| --- | --- |
-| Configure a server | [Production limits](reference/production.md) · [Configuration names](reference/naming.md) |
-| Route traffic | [TLS, wildcards, trusted proxies and private management](reference/reverse-proxy.md) |
-| Monitor the host | [Isolation, sizing, health, logs, alerts and mail](reference/operations.md) |
-| Recover data | [Local archives and Restic](reference/backups.md) · [Whole-host restore](backup-and-upgrade.md#restore-the-whole-host) |
-| Upgrade | [Steps](backup-and-upgrade.md#upgrade-cargo-pants) · [Compatibility notes](reference/production.md#upgrade) · [PocketBase versions](reference/pocketbase-versions/README.md) |
-| Diagnose a failure | [Troubleshooting](troubleshooting.md) |
+## How it's built
 
-## API reference
-
-The management host serves the [API contract](../contract/openapi.yaml) at `/openapi.json`,
-the [deployment guide](../contract/SKILL.md) at `/SKILL.md` and the
-[agent reference](../contract/SKILL-reference.md) at `/SKILL-reference.md`.
-
-## Internals
-
-Start with the [specification](internals/v1-spec.md), then follow the
-[lifecycle](internals/state-machine.md) or [threat model](internals/threat-model.md).
-The [decisions](internals/contract-decisions.md) explain current choices.
-The [archive](internals/decision-archive.md) preserves earlier designs.
-See also [brand assets](brand/README.md) and [contributing](../CONTRIBUTING.md).
+For contributors and security reviewers: [specification](internals/v1-spec.md),
+[isolation](internals/isolation.md), [threat model](internals/threat-model.md),
+[API permissions](internals/permissions.md), [app lifecycle](internals/state-machine.md),
+[names in the code](internals/naming.md), [PocketBase versions](internals/pocketbase-versions/README.md),
+[decisions](internals/contract-decisions.md), [older decisions](internals/decision-archive.md) and
+[brand assets](brand/README.md).

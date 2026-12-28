@@ -38,13 +38,23 @@ fields such as `name` or `required_variables` in that `manifest.json`. For a mai
 package elsewhere set `MAIN_PKG=./cmd/app`. The preflight needs a Linux machine
 of the target architecture and is skipped otherwise.
 
+## Allow it on the server
+
+Your own program can read everything its app stores, including secrets. Only do this for builds you trust.
+
+1. Set `APPS_CUSTOM_RUNTIME=true` in `.env` and run `docker compose up -d`.
+2. Check the app's keys. Any key with **Upload code** can now supply a program, and **Deploy & manage** can run
+   it.
+
+Turning off **Allow custom runtimes**, for one app or under **Host Settings**, stops those programs. Data and
+releases stay. To return to ordinary PocketBase, deploy a release without one.
+
 ## Deploy
 
-1. Have custom releases [allowed](../../docs/reference/production.md#custom-pocketbase-releases)
-   on the host.
+1. [Allow it on the server](#allow-it-on-the-server).
 2. Create the app with the PocketBase version from your `go.mod`, and choose its
    first administrator (below).
-3. In the app's Settings turn on **Allow custom runtimes**.
+3. In **App Settings** turn on **Allow custom runtimes**.
 4. Upload the ZIP on **Releases** and deploy it. Later releases follow step 4.
 
 ## First administrator
@@ -75,3 +85,20 @@ mail links work without copying the address into a variable.
 The app reaches the public internet. To reach private addresses, such as
 monitoring agents on your network, a host admin sets `PLATFORM_LAN_EGRESS=on` for
 the app.
+
+## Without the packaging script
+
+Build a static, non-PIE Linux binary with Go build information, using the exact PocketBase version the app
+pins. Put it at `pb_runtime/pocketbase` in the release and add this to `manifest.json`, with the SHA-256 of the
+binary:
+
+```json
+"runtime": {"kind": "custom", "architecture": "amd64", "sha256": "<64 lowercase hex digits>"}
+```
+
+## Backups and moving
+
+A deploy that involves a custom program always makes a full backup first. Going back to older code keeps
+data changes, so restore the backup if you want the old data too. To move to another server, use the same
+processor type, import the backup with its data, allow custom runtimes there, then deploy. A PocketBase upgrade
+from a custom release needs you to choose the release to run.

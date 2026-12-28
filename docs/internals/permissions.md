@@ -1,5 +1,7 @@
 # Permission matrix
 
+Every API operation and who may call it. For a plain guide to keys, see [Keys](../keys.md).
+
 Authoritative caller × operation table. `scripts/contract_checks.py` checks
 it row-for-row against `x-scopes` and `x-phase` in
 [`../contract/openapi.yaml`](../../contract/openapi.yaml): every operation

@@ -21,12 +21,12 @@
 #   PLATFORM_IMAGE       a published image to pull instead of building
 #   PLATFORM_HTTP_PORT   default 8080 (published on loopback only)
 #   PLATFORM_MEM_LIMIT / PLATFORM_CPUS / PLATFORM_PIDS_LIMIT
-#                        passed through to Compose (see docs/reference/production.md)
+#                        passed through to Compose (see docs/limits.md)
 #   COMPOSE_PROJECT_NAME passed through to Compose
 #
 # The PLATFORM_* values given are written to a newly created env file.
 #
-# See docs/reference/production.md for the full guide. Synthetic/local testing can
+# See docs/install.md for the full guide. Synthetic/local testing can
 # point every path at a disposable directory; nothing here assumes sudo
 # when the data directory already exists with the right owner.
 set -euo pipefail
@@ -88,7 +88,7 @@ esac
 
 # --- Data directory: create it here when we can; otherwise the gateway's --
 # native early bootstrap initializes a missing or verified-empty directory
-# on first start (see docs/reference/production.md). It never changes non-empty data.
+# on first start (see docs/internals/isolation.md). It never changes non-empty data.
 if [ ! -d "$PLATFORM_DATA_PATH" ]; then
   if install -d -m 0700 -o "$DATA_UID" -g "$DATA_GID" "$PLATFORM_DATA_PATH" 2>/dev/null; then
     note "created data directory $PLATFORM_DATA_PATH (mode 0700, owner $DATA_UID:$DATA_GID)"
@@ -158,7 +158,7 @@ if [ "$ready" != 1 ]; then
   compose logs --tail 50 >&2 || true
   if [ "$exited" = 1 ]; then
     actual_owner=$(stat -c '%u:%g' "$PLATFORM_DATA_PATH" 2>/dev/null || echo unknown)
-    die "the platform exited during first start (see logs above; host owner of $PLATFORM_DATA_PATH: $actual_owner). If it refused the data directory, fix ownership on the host to the UID/GID that maps to 10001:10001 inside the container, or restore into a fresh empty directory (see docs/reference/production.md)"
+    die "the platform exited during first start (see logs above; host owner of $PLATFORM_DATA_PATH: $actual_owner). If it refused the data directory, fix ownership on the host to the UID/GID that maps to 10001:10001 inside the container, or restore into a fresh empty directory (see docs/troubleshooting.md)"
   fi
   die "gateway did not answer on http://127.0.0.1:$PLATFORM_HTTP_PORT with Host: $MANAGEMENT_HOST within 90s (see logs above)"
 fi
@@ -167,9 +167,9 @@ fi
 # including user-namespace-remapped ones).
 actual_owner=$(stat -c '%u:%g' "$PLATFORM_DATA_PATH" 2>/dev/null || echo unknown)
 if ! compose run --rm --no-deps --user 10001:10001 --entrypoint /bin/sh platform -c 'test -w /data' >/dev/null 2>&1; then
-  die "the runtime user cannot write $PLATFORM_DATA_PATH (host owner: $actual_owner, expected $DATA_UID:$DATA_GID). On user-namespace-remapped or rootless Docker the host owner must be the UID/GID that maps to 10001:10001 inside the container; set PLATFORM_DATA_UID/PLATFORM_DATA_GID accordingly and fix ownership (see docs/reference/production.md)"
+  die "the runtime user cannot write $PLATFORM_DATA_PATH (host owner: $actual_owner, expected $DATA_UID:$DATA_GID). On user-namespace-remapped or rootless Docker the host owner must be the UID/GID that maps to 10001:10001 inside the container; set PLATFORM_DATA_UID/PLATFORM_DATA_GID accordingly and fix ownership (see docs/troubleshooting.md)"
 fi
 
 note "gateway is answering on the management hostname via the loopback port"
 note "sign in with the MANAGEMENT_KEY value in $PLATFORM_ENV_FILE; keep that file private and backed up"
-note "next: put an HTTPS reverse proxy in front of 127.0.0.1:$PLATFORM_HTTP_PORT (examples/Caddyfile, docs/reference/reverse-proxy.md); do not expose the plain-HTTP port"
+note "next: put an HTTPS reverse proxy in front of 127.0.0.1:$PLATFORM_HTTP_PORT (examples/Caddyfile, docs/proxy.md); do not expose the plain-HTTP port"

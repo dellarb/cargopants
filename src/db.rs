@@ -4090,13 +4090,10 @@ mod tests {
     }
 
     #[test]
-    fn the_production_guide_states_the_current_schema() {
-        let guide = include_str!("../docs/reference/production.md");
+    fn the_upgrade_guide_states_the_current_schema() {
+        let guide = include_str!("../docs/upgrade.md");
         let current = format!("current database schema is {}.", MIGRATIONS.len());
-        assert!(
-            guide.contains(&current),
-            "docs/reference/production.md: {current}"
-        );
+        assert!(guide.contains(&current), "docs/upgrade.md: {current}");
     }
 
     /// D122: an install whose first key was registered under the retired variable.

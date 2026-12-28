@@ -23,7 +23,7 @@ Report security problems privately. See [SECURITY.md](SECURITY.md).
 
    Run the full `scripts/test.sh` only for a release or a blast-radius change (startup, isolation, naming, config, DB migrations, Dockerfile, Compose, shared harnesses); CI and the manual release checks run the rest.  
    The **slow tier** (`scripts/test.sh --suite slow`) is the e2e tests that wait on a real UTC minute (scheduled jobs, scheduled backups). Run it when you touch the cron/scheduler seam — `src/cron.rs`, `src/backup.rs`, the reconciler/wake logic in `src/lifecycle.rs`, the `scheduled_jobs`/`next_wake_at` status in `src/resources.rs`, the e2e harness/runner (`tests/e2e/harness.py`, `run.py`, `scripts/test.sh`, `scripts/e2e.sh`), or the job-running fixtures in `tests/fixtures/apps/` — and the manual release checks run it before a release. UI/dashboard-only and deploy-routing changes do not need it. `tests/runner/harness.sh` asserts the tier is exactly the minute-aligned tests.
-4. If your change touches the HTTP API or its behaviour, update `contract/openapi.yaml` together with the code and the docs (`docs/reference/permissions.md`, `docs/internals/state-machine.md`, `docs/internals/contract-decisions.md` with a `D<n>` record), then `python3 scripts/contract_checks.py render` and `scripts/check.sh`. `scripts/check.sh` fails on a broken contract, a missing decision or an undefined `D<n>`, and on the product's earlier name outside `src/naming.rs` and `docs/reference/naming.md`.
+4. If your change touches the HTTP API or its behaviour, update `contract/openapi.yaml` together with the code and the docs (`docs/internals/permissions.md`, `docs/internals/state-machine.md`, `docs/internals/contract-decisions.md` with a `D<n>` record), then `python3 scripts/contract_checks.py render` and `scripts/check.sh`. `scripts/check.sh` fails on a broken contract, a missing decision or an undefined `D<n>`, and on the product's earlier name outside `src/naming.rs` and `docs/internals/naming.md`.
 5. Update `README.md` or the relevant doc in `docs/` if you changed behaviour or configuration, and `CHANGELOG.md` for a user-visible change.
 6. Open a pull request that explains what changed and why. CI must pass before it can be merged.
 
@@ -46,7 +46,7 @@ Pushing the tag runs `.github/workflows/release.yml`: it validates the tag, runs
 | `src/dashboard/` | Embedded management dashboard (HTML, CSS, JS, no build step) |
 | `launcher/` | C sandbox launcher (`launcher.c`) and the provisioning hook and cron scripts it installs |
 | `contract/` | OpenAPI contract (`openapi.yaml` source, `openapi.json` generated) and the served agent guide (`SKILL.md`) |
-| `docs/` | Four user pages; `reference/` for operators; `internals/` for the spec, decisions and threat model |
+| `docs/` | Pages for people who run Cargo Pants; `internals/` for the spec, decisions, permission table and threat model |
 | `examples/` | Runnable synthetic examples: curl workflow, packaging script, sample app, GitHub Actions templates |
 | `scripts/` | Test wrappers (`test.sh`, `cargo.sh`, `check.sh`, `e2e.sh`, `test-ui.sh`, `browser-test.sh`), contract checks, PocketBase runtime fetch and verification, production quickstart, evidence scripts |
 | `tests/` | Contract tests (`test_contract.py`), Rust integration tests (`tests/*.rs`), end-to-end tests (`tests/e2e/`), dashboard unit tests (`tests/ui/`) and browser spec (`tests/browser/`) |
@@ -74,7 +74,8 @@ After editing the test runner or report parser, run `tests/runner/harness.sh` to
 - The single-container model is fixed: no second service, no Docker socket, no broader container privileges than the shipped Compose files.
 - The product is called Cargo Pants. Docs may say so; code takes every derived name from `src/naming.rs` (`gateway names`) and never spells it.
 - Adding a PocketBase runtime: review the upstream release notes, run
-  `scripts/add-pocketbase.sh <version>`, and keep `docs/reference/pocketbase-versions/` current (D84).
+  `scripts/add-pocketbase.sh <version>`, and keep `docs/internals/pocketbase-versions/` current (D84).
+- Write `docs/` pages for someone installing their first server: start with what the page helps them do, give each setting one plain sentence and its default, and explain each thing on one page only. Decision numbers and code names belong in `docs/internals/`; `scripts/check.sh` enforces the numbers and that every setting is listed in `docs/settings.md`.
 - Keep secrets out of Git and out of tests: use synthetic data only.
 - Add or update tests for behaviour you change, especially anything about isolation, permissions, hostnames, backups or the contract.
 

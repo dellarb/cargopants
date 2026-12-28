@@ -45,10 +45,10 @@ From a trusted PocketBase project directory, run this to publish your local code
 cargopants deploy
 ```
 
-Enter the management URL (for example, `https://manage.example.com`) and an app key from **Keys**.
+Enter the dashboard's address (for example, `https://cargo.mydomain.com`) and an [app key](keys.md) from **Keys**.
 Use **Upload code** and **Deploy & manage** for this workflow. The client selects a single eligible
 app automatically. With several eligible apps, type to filter and press Enter to choose one.
-The client prints the target, uploads a new release and activates that exact version.
+It uploads your code as a new release and makes that version live.
 
 Each directory gets its own link. Any command can set it up on first use.
 Run `cargopants link` to change it. Use HTTPS except on loopback, where
@@ -57,32 +57,31 @@ The key is stored in plain text under your user configuration directory in
 `cargopants/links`, in a file named by a hash of the absolute project path (mode 0600 on Unix).
 Protect this directory. Revoke unused keys in **Keys**.
 
-| Command | Effect | App key permissions |
+| Command | What it does | The key needs |
 | --- | --- | --- |
-| `cargopants push` | Build and stage a release. Prints the version. | Upload code |
-| `cargopants deploy` | Build, stage and activate the uploaded version. | Both |
-| `cargopants deploy v12` | Activate an existing version without reading local code or building. | Deploy & manage |
-| `cargopants pull` | Download the active release into the current directory. | Either |
-| `cargopants pull v12` | Download a retained release by version. | Either |
+| `cargopants push` | Build and upload a release without making it live. Prints the version. | Upload code |
+| `cargopants deploy` | Build, upload and make it live. | Both |
+| `cargopants deploy v12` | Make an earlier version live. Ignores your local files. | Deploy & manage |
+| `cargopants pull` | Download the live version into the current directory. | Either |
+| `cargopants pull v12` | Download an earlier version. | Either |
 
-Use the actual version printed by the client in place of `v12`. Activating older code leaves data
-and migrations in place. If activation times out, check **Releases** before trying again.
-An uploaded release can still be available after a failed activation.
+Use the actual version printed by the client in place of `v12`. Going back to older code leaves your
+data and database changes in place. If a deploy times out, check **Releases** before trying again: the upload
+may have worked.
 
 ## What gets uploaded
 
 Keep `pb_public`, `pb_hooks` and `pb_migrations` at the project root. Each folder you supply
-replaces that entire folder. Missing folders carry forward from the active release, including
-when staging multiple pushes. An earlier staged push only becomes the base once activated.
-Empty folders stop packaging to protect existing code. The client excludes `pb_data`, `.git`,
+replaces that entire folder. Folders you leave out are copied from the live version, not from an earlier
+push you haven't deployed. An empty folder stops the upload, to protect existing code. The client leaves out `pb_data`, `.git`,
 `.env`, `.env.*` and `cargopants.json`. Keep other secrets outside published folders.
 
 The client generates a timestamp version and uses the app's pinned PocketBase version.
-It inherits the active manifest and overlays optional root `manifest.json` fields such as
-`required_variables`. Packaging supports stock PocketBase and sends a plain tar up to 64 MiB.
-Use a fresh directory for pulls. The client refuses to overwrite existing release paths.
-A pull retrieves the stored release tree, including any bundled source. Database files and
-server variable values stay on the server.
+Settings in your `manifest.json`, such as `required_variables`, are added to those of the live version. An
+upload can be up to 64 MiB. [Custom Go apps](../examples/custom-runtime/README.md) can't be deployed this way.
+
+Pull into an empty directory: the client won't overwrite existing files. You get the code only. Data and
+variables stay on the server.
 
 ## Optional local build
 

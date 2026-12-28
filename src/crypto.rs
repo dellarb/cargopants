@@ -3,7 +3,7 @@
 //! the key persisted in the data dir is loaded, or generated exactly once on a
 //! genuinely fresh install. Existing key material is never regenerated or
 //! overwritten, and a wrong or missing key fails the start before anything is read,
-//! written or rewritten (see docs/reference/credentials.md).
+//! written or rewritten (see docs/keys.md).
 
 use anyhow::{Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};

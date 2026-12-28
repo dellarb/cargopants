@@ -56,7 +56,7 @@ Nothing below is done by the workflow.
 
 2. **An app key scoped to that one app.** This workflow stages and activates
    releases. Grant both Upload code and Deploy & manage. Review the
-   [permission matrix](../../docs/reference/permissions.md) before sharing a key.
+   [permission matrix](../../docs/internals/permissions.md) before sharing a key.
    Deployed code can access the app's data.
 
    ```sh
@@ -86,7 +86,7 @@ Nothing below is done by the workflow.
 4. **Certificates and DNS** for the app hostname: `<app>.<app base>`, e.g.
    `notes.apps.example.com`. The platform routes it immediately; the TLS
    certificate and the DNS record in front of it are yours to provide (see
-   [`docs/reference/reverse-proxy.md`](../../docs/reference/reverse-proxy.md)).
+   [`docs/proxy.md`](../../docs/proxy.md)).
 
 ### GitHub secrets and repository setup
 
@@ -352,7 +352,7 @@ stored. An app key can delete releases, so do not wire that into CI by
 accident.
 
 **Recovering data requires a host.** Before shipping a migration, verify that a
-[backup](../../docs/backup-and-upgrade.md) includes the data and current release.
+[backup](../../docs/backups.md) includes the data and current release.
 Keep the host key off the runner. A host can restore the same app from that
 backup. Import creates a separate app.
 

@@ -32,7 +32,7 @@ and the management dashboard.
 
 The threat model, the isolation modes and their fallbacks are in
 [`docs/internals/threat-model.md`](docs/internals/threat-model.md) and
-[`docs/reference/production.md`](docs/reference/production.md). The isolation mode is part of
+[`docs/internals/isolation.md`](docs/internals/isolation.md). The isolation mode is part of
 the report: `auto` on a host without Landlock serves with the base controls
 (per-app UID/GID, seccomp, no capabilities), `strict` refuses to start
 without Landlock.

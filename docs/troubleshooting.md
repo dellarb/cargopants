@@ -4,8 +4,7 @@ Start with the log: `docker compose logs`.
 
 ## Getting in
 
-**I lost the sign-in key.** Set `MANAGEMENT_KEY` to a new one, 32 characters or more, and run
-`docker compose up -d`. Sign in with it, then revoke the old key under **Keys**.
+**I lost the sign-in key.** [Set a new one](keys.md#change-the-management-key) in `.env`.
 
 **`manage.localhost` doesn't open.** It only works on the machine that runs Docker. From another
 computer, use `ssh -L 8080:localhost:8080 you@server`. If your browser doesn't know `.localhost` names,
@@ -16,8 +15,11 @@ use Chrome, Edge or Firefox, or add them to your hosts file, one for the dashboa
 ```
 
 **"No pocket by that name".** The request arrived, but its name matches no app and isn't
-`MANAGEMENT_HOST`. Opening the server by its IP address does this. Check the name, and that your proxy
-keeps the original `Host` header.
+`MANAGEMENT_HOST`. Opening the server by its IP address does this. Check the name, the
+[base domain](addresses.md#check-it), and that your proxy keeps the original `Host` header.
+
+**"MANAGEMENT_HOST is not set".** You're on the default address, which only works on the machine itself. That's
+fine for a trial. For a server, set it in `.env` to [an address of your own](addresses.md).
 
 **I sign in and land back at the sign-in page.** `COOKIE_SECURE` is `true` but the page is plain HTTP.
 Use HTTPS, or the quick start's Compose file for a trial.
@@ -30,20 +32,42 @@ Use HTTPS, or the quick start's Compose file for a trial.
 [activation result](../contract/SKILL-reference.md). Code recovery keeps any migrations already applied.
 
 - `reverted` means the previous code started successfully. Fix the new release before trying again.
-- `revert_failed` means both starts failed. The previous version stays selected and the mode
-  stays unchanged. Check both errors and deploy a working release.
+- `revert_failed` means both starts failed. The previous version stays selected. Check both errors and deploy a working release.
 - A failed first launch leaves the app undeployed. Correct the error and deploy again.
 
 **An interrupted restore is still in maintenance.** Check the host log for storage or permission
 errors. Preserve the rollback files. Recovery retries automatically while other apps can serve.
 
-**`runtime_unavailable`.** Check [outbound HTTPS and the runtime cache](reference/production.md#pocketbase-downloads).
-The gateway tries the mirror and then the official site. Retry once connectivity returns.
+**`runtime_unavailable`.** PocketBase couldn't be downloaded. [Allow outbound HTTPS](limits.md#downloads-from-the-internet), then try
+again. Running apps aren't affected.
 
 **The first visit is slow.** Apps sleep when idle and wake on a request. Set the app's mode to **Always
 on** to keep it awake.
 
-**An app has the wrong address.** Set **Host Settings → Base domain**.
+**An app has the wrong address.** Set **Host Settings → Base domain**. See [addresses](addresses.md).
+
+## The container won't start
+
+`docker compose logs` gives the reason. Nothing is changed when it refuses to start.
+
+**The data folder has the wrong owner.** It must belong to user `10001`. Fix the top folder only, and never
+make it writable by everyone:
+
+```sh
+sudo chown 10001:10001 /opt/cargopants/data
+```
+
+With rootless Docker or user namespaces the number is different. See
+[data directory](internals/isolation.md#data-directory-ownership-and-user-namespaces).
+
+**The encryption key is missing or wrong.** Put the original `data/platform.key` or `ENCRYPTION_KEY` back.
+[Don't make a new one](keys.md#the-encryption-key).
+
+**It must start as root.** Use the supplied `compose.yaml` without changing `user` or `cap_add`. It drops
+root before serving.
+
+**It names an app on an old PocketBase version.** Go back to the previous image, move that app to a
+[supported version](upgrade.md#upgrade-an-apps-pocketbase), then upgrade again.
 
 ## Still stuck?
 

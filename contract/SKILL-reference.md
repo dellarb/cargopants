@@ -717,7 +717,7 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
 # repository_password and optional username + password. Never print these values.
 # GET /api/v1/backup-snapshots lists snapshots with app_uuid, originating hostname, trigger and UUID-matched local_app_id (null for other apps).
 # POST /api/v1/backup-snapshots/{backup}/import with JSON import options creates an undeployed app with a fresh UUID and empty history (D112).
-# Each history entry has its own storage. For fresh-host recovery see docs/reference/production.md.
+# Each history entry has its own storage. For fresh-host recovery see docs/backups.md.
 # GET|PATCH /api/v1/backup-deploy  (enabled, selection, apps, keep; default on, all apps, 3)
 ```
 

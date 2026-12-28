@@ -1,4 +1,4 @@
-# Naming table
+# Names in the code
 
 The product is called **Cargo Pants**. That name is final. Human-readable docs use it; technical
 names use `cargopants`. The specification, the OpenAPI contract and the agent guide say *the
@@ -63,26 +63,9 @@ platform*, so agents need no product name.
 | `DASHBOARD_BRAND_PREFIX` / `DASHBOARD_FAVICON_PATH` | `/assets/brand/`, `/favicon.ico` | Brand images, favicons and the generated web manifest (its name is `PRODUCT_NAME`) | D117 |
 | `DASHBOARD_SAMPLE_PATH` | `/assets/sample-app.zip` | The embedded sample app as a release ZIP | D139 |
 
-## Operator environment variables
+## Settings
 
-All are read once at start. Nothing else in the process environment is read
-(D116: bare names; an unknown name passed to the config loader is an error, but
-unrelated process variables and retired prefixed names are ignored).
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `ISOLATION` | `auto` | Worker isolation policy (D49). Also accepts `standard` or `strict`. |
-| `APPS_CUSTOM_RUNTIME` | `false` | `true` lets Host settings and each app's switch permit custom PocketBase releases (D135). |
-| `DATA_DIR` | `/data` | The single bind mount. |
-| `LISTEN` | `0.0.0.0:8080` | Main (app traffic) listener. |
-| `MANAGEMENT_LISTEN` | unset = shared | Optional separate management listener. |
-| `MANAGEMENT_HOST` | `manage.localhost` | Dedicated management hostname (FQDN). The default works only from the machine itself (D139). |
-| `MANAGEMENT_KEY` | unset | Standalone host key applied on every start; replaces only its own key row (D45). Unset on a new install, one is generated and printed once in the log (D139). Empty or malformed values fail startup. Replaces the retired `BOOTSTRAP_KEY` (D122). |
-| `ENCRYPTION_KEY` | unset (or empty) = generated file | Operator-supplied 32-byte key, base64url (D12). A non-empty value is authoritative and is never written to disk. |
-| `TRUSTED_PROXIES` | empty; `compose.yaml` sets `gateway` | Comma-separated addresses or CIDRs whose `X-Forwarded-For` is believed. `gateway` means the container's default gateway: a proxy on the Docker host, through a port published on `127.0.0.1` (D132). |
-| `COOKIE_SECURE` | `false` | `true` behind an HTTPS reverse proxy: cookies become Secure and `__Host-` named (D10, D128). |
-
-Host-level settings that may change at runtime (base domain, worker cap,
-storage floor, app request body limit D90, log retention, `scheduled_jobs_may_sleep` D36, and the unknown-host redirect URLs D88) live in
-the platform DB, not env vars; `PLATFORM_` is the reserved prefix of app
-variables and settings, not of the operator environment.
+Operator variables are listed for users in [settings](../settings.md). The gateway reads the ones in
+`src/config.rs::OPERATOR_VARS` once at start; unrelated process variables and retired prefixed names are
+ignored (D116). Settings that change at runtime live in the platform DB. `PLATFORM_` is the reserved prefix
+of app variables, and of the values Compose itself reads from `.env`.

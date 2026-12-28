@@ -2,10 +2,10 @@
 #   docker compose up -d
 # Settings and credentials come from an env file (default .env, mode 0600), never from this file.
 # To run a published image instead of building this checkout, set PLATFORM_IMAGE in .env: this
-# file and .env are then all you need. See docs/reference/production.md.
+# file and .env are then all you need. Every setting: docs/settings.md.
 #
 # The port is published on loopback only. For anything but local use, put an HTTPS reverse proxy
-# in front of it; examples/Caddyfile is a tested one (docs/reference/reverse-proxy.md).
+# in front of it; examples/Caddyfile is a tested one (docs/proxy.md).
 services:
   platform:
     build:
@@ -15,7 +15,7 @@ services:
     # Credentials are operator settings in the env file (mode 0600), not in
     # this file: a non-empty ENCRYPTION_KEY is authoritative over the
     # persisted key file, and MANAGEMENT_KEY is re-applied on every
-    # start. Precedence, backup and replacement: docs/reference/credentials.md.
+    # start. Precedence, backup and replacement: docs/keys.md.
     env_file:
       - path: ${PLATFORM_ENV_FILE:-.env}
         required: false
@@ -28,7 +28,7 @@ services:
       # Apps see each visitor's own address, as reported by the reverse proxy on this machine.
       # SAFE ONLY WHILE THE PORT BELOW STAYS ON 127.0.0.1. If you publish it more widely, visitors
       # could fake their address: put TRUSTED_PROXIES= (empty) in .env to switch this off, or
-      # your proxy's own address there if it is elsewhere (docs/reference/reverse-proxy.md).
+      # your proxy's own address there if it is elsewhere (docs/proxy.md).
       TRUSTED_PROXIES: ${TRUSTED_PROXIES-gateway}
     ports:
       - "127.0.0.1:${PLATFORM_HTTP_PORT:-8080}:8080"
@@ -42,13 +42,13 @@ services:
         bind:
           # The daemon may create a missing host path (root-owned,
           # empty); the gateway's early bootstrap initializes that empty
-          # directory before serving. See docs/reference/production.md for the
+          # directory before serving. See docs/internals/isolation.md for the
           # exact rules.
           create_host_path: true
     # Root bootstrap initializes empty storage, then drops FOWNER and SETPCAP.
     # The gateway serves as 10001 with the five supervisor capabilities.
     # Workers run as distinct app users with no capabilities. Set ISOLATION
-    # in the env file to auto (default), standard or strict. See docs/reference/production.md.
+    # in the env file to auto (default), standard or strict. See docs/settings.md.
     user: "0:0"
     # Restart after a host reboot or daemon restart, but stay stopped if
     # an operator stops the container manually.
@@ -67,7 +67,7 @@ services:
     # every worker it runs). There is no default worker cap: unless you
     # configure max_active_workers via the host settings API, these
     # container bounds are what constrain worker count — see
-    # docs/reference/production.md. The memory defaults cover roughly 512 MiB of
+    # docs/limits.md. The memory defaults cover roughly 512 MiB of
     # gateway overhead plus 256 MiB per worker slot (3 GiB total, about
     # ten slots); raise PLATFORM_MEM_LIMIT for larger fleets, or set a
     # worker cap this bound can hold (the dashboard's Host page suggests

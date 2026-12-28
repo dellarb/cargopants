@@ -1,43 +1,47 @@
 # Install on a server
 
-The [quick start](../README.md#quick-start) binds to loopback. For a server you need
-a domain, one DNS record and an HTTPS proxy. Examples here use `example.com` throughout.
+You need:
 
-You need Linux on AMD64 with Docker and Compose 2.24 or later. There is an ARM64 image too, but it is
-untested on real ARM64 hardware.
+- Linux on AMD64 with Docker and Compose 2.24 or later. There is an ARM64 image too, but it is
+  untested on real ARM64 hardware.
+- A domain, and a reverse proxy that provides HTTPS, such as Caddy or Nginx Proxy Manager.
 
-## 1. Point the names at your server
+## 1. Choose your addresses
 
-| Name | Record | What it's for |
-| --- | --- | --- |
-| `manage.example.com` | covered by the wildcard | The dashboard and API |
-| `*.example.com` | `A` → your server's address | One name per app: `notes` is `notes.example.com` |
+Decide where the dashboard and your apps will live. [Choose your addresses](addresses.md) compares the
+layouts and lists the DNS records and certificate for each. This page uses the short layout:
 
-**Only for your own network?** Add the same wildcard to your local DNS, such as Pi-hole, AdGuard Home or
+| Address | What it's for |
+| --- | --- |
+| `cargo.mydomain.com` | The dashboard |
+| `app1.mydomain.com` | An app called `app1` |
+
+**Only for your own network?** Add the same names to your local DNS, such as Pi-hole, AdGuard Home or
 your router, with the server's private address.
 
 ## 2. Start it
-
-Use the repository's [`compose.yaml`](../compose.yaml). It adds the settings a server should have:
-a loopback-only port, resource limits, a read-only filesystem and HTTPS-only cookies.
 
 ```sh
 mkdir -p /opt/cargopants && cd /opt/cargopants
 curl -fsSLO https://raw.githubusercontent.com/dellarb/cargopants/main/compose.yaml
 cat > .env <<EOF
 PLATFORM_IMAGE=ghcr.io/dellarb/cargopants:latest
-MANAGEMENT_HOST=manage.example.com
+MANAGEMENT_HOST=cargo.mydomain.com
 EOF
+chmod 600 .env
 docker compose pull
 docker compose up -d --wait
-docker compose logs platform
+docker compose logs
 ```
 
-The log shows your sign-in key once. Everything the platform stores is in `/opt/cargopants/data`.
+The log shows your sign-in key once. Copy it now.
+
+Everything Cargo Pants stores is in `/opt/cargopants/data`, so this one folder is the whole install.
 
 ## 3. Put HTTPS in front
 
-Send both names to `127.0.0.1:8080` and keep the original `Host` header. With Caddy:
+Send both addresses to `127.0.0.1:8080` and keep the original `Host` header. With Caddy on the same
+machine:
 
 ```caddyfile
 {
@@ -46,39 +50,20 @@ Send both names to `127.0.0.1:8080` and keep the original `Host` header. With Ca
 	}
 }
 
-manage.example.com, notes.example.com {
+cargo.mydomain.com, app1.mydomain.com {
 	reverse_proxy 127.0.0.1:8080
 }
 ```
 
-This needs a new name in the list for each app. To set it up once for every app, use
-[one wildcard certificate](reference/reverse-proxy.md#one-wildcard-for-every-app). Using Nginx Proxy
-Manager, or a proxy on another machine? See the [proxy reference](reference/reverse-proxy.md).
+This needs a new name in the list for each app. The [proxy page](proxy.md) shows how to cover every app
+at once, and how to use Nginx Proxy Manager, Cloudflare or a proxy on another machine.
 
 ## 4. Sign in
 
-1. Open `https://manage.example.com` and paste the key.
-2. Set **Host Settings → Base domain** to `example.com`. Without it, apps are at
-   `notes.manage.example.com`.
-3. Save the key, `.env` and `data/platform.key` in your password manager. A backup of the data
-   directory won't start without `platform.key`.
+1. Open `https://cargo.mydomain.com` and paste the key.
+2. Open **Host Settings**, set **Base domain** to `mydomain.com` and save. Leave it blank if you chose
+   the grouped layout.
+3. Save the key, `.env` and `data/platform.key` in your password manager. Without `platform.key`, a
+   backup of your data won't start.
 
-Next: [deploy an app](deploy.md).
-
-## Settings
-
-Everything has a working default. To change one, put it in `.env` and run `docker compose up -d`.
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `MANAGEMENT_HOST` | `manage.localhost` | Where the dashboard and API answer |
-| `MANAGEMENT_KEY` | generated | Your own sign-in key, 32–256 printable ASCII characters without spaces. A new value [replaces the old one](reference/credentials.md#replacing-the-management-key) |
-| `PLATFORM_IMAGE` | built from source | The image to run. Pin a version tag to upgrade by hand |
-| `PLATFORM_DATA_PATH` | `./data` | Where everything is stored |
-| `PLATFORM_HTTP_PORT` | `8080` | The port on `127.0.0.1` for your proxy |
-| `PLATFORM_MEM_LIMIT` | `3g` | Memory for everything: 512 MiB, plus about 256 MiB per awake app |
-| `PLATFORM_CPUS` | `2` | CPUs for everything |
-| `TRUSTED_PROXIES` | `gateway` | Whose word to take for a visitor's address. **Set it empty if you publish the port beyond `127.0.0.1`.** [More](reference/reverse-proxy.md#what-each-app-sees-as-its-client-d43) |
-
-The rest are in [configuration names](reference/naming.md). Limits that change while it runs, such as
-how many apps stay awake, are under **Host Settings**.
+Next: [deploy an app](deploy.md). To change anything else, see [settings](settings.md).

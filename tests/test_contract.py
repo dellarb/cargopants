@@ -165,7 +165,7 @@ class RealFilesPass(unittest.TestCase):
 class ComposeNativeBootstrap(unittest.TestCase):
     """Both Compose files are a single platform service whose gateway binary
     initializes a missing/empty /data natively in its early bootstrap and
-    drops to the runtime user before serving (see docs/reference/production.md)."""
+    drops to the runtime user before serving (see docs/internals/isolation.md)."""
 
     # D49 supervisor capabilities plus bootstrap-only FOWNER and SETPCAP.
     BOOTSTRAP_CAPS = {"CHOWN", "DAC_OVERRIDE", "KILL", "FOWNER", "SETPCAP", "SETGID", "SETUID"}
@@ -175,7 +175,7 @@ class ComposeNativeBootstrap(unittest.TestCase):
         import yaml
         root = cc.ROOT
         cls.platform = yaml.safe_load((root / "compose.yaml").read_text())["services"]
-        cls.docs = DOCS["install.md"] + DOCS["production.md"]
+        cls.docs = DOCS["install.md"] + DOCS["upgrade.md"]
 
     def _both(self):
         return (self.platform,)
@@ -325,6 +325,18 @@ class ChecksCatchDefects(unittest.TestCase):
         table = "| 1.2.3 | Supported |"
         self.assertEqual(cc.check_catalogue(["1.2.3"], table, table + "\n| 1.2.2 | Withdrawn |"), [])
         self.assertEqual(len(cc.check_catalogue(["1.2.4"], table, table)), 2)
+
+    def test_detects_an_undocumented_setting_and_a_decision_number(self):
+        config = 'pub const OPERATOR_VARS: &[&str] = &[\n    "LISTEN",\n];'
+        compose = "image: ${PLATFORM_IMAGE:-x}"
+        js = ('hostRow("Base domain", x\n  var PLATFORM_FIELDS = {\n'
+              '    PLATFORM_MODE: { label: "Mode", kind: "choice" },\n  };')
+        page = "`LISTEN` `PLATFORM_IMAGE` `PLATFORM_MODE` **Base domain** **Mode**"
+        self.assertEqual(cc.check_settings_page(config, compose, js, page), [])
+        for name in page.split(" ", 3)[:3] + ["**Base domain**", "**Mode**"]:
+            self.assertEqual(len(cc.check_settings_page(config, compose, js, page.replace(name, ""))), 1, name)
+        self.assertTrue(cc.check_user_pages({"x.md": "see (D51)"}))
+        self.assertEqual(cc.check_user_pages({"x.md": "see addresses"}), [])
 
     def test_detects_broken_fragments_and_retired_grants(self):
         with tempfile.TemporaryDirectory() as d:

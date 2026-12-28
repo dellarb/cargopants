@@ -3,7 +3,7 @@
 # Usage: scripts/add-pocketbase.sh <version>
 # Downloads the release's official checksums.txt, records the amd64/arm64 zip SHA-256 in
 # pocketbase.lock, verifies both architectures with scripts/fetch-pocketbase.sh, runs the
-# runtimes e2e group and the full suite, and writes docs/reference/pocketbase-versions/<version>.md.
+# runtimes e2e group and the full suite, and writes docs/internals/pocketbase-versions/<version>.md.
 # The checksums always come from the official upstream (`url` in the lock). The mirror has no
 # zip of a new version yet, so the fetch step falls back to upstream for it (D138).
 # Review the upstream release notes first; a version with a known upstream regression is not
@@ -86,8 +86,8 @@ status="supported (in \`pocketbase.lock\`)"
 if python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1]))["versions"]; sys.exit(0 if sys.argv[2] == max(d, key=lambda v: tuple(int(x) for x in v.split("."))) else 1)' "$lock" "$version"; then
   status="$status, newest default"
 fi
-mkdir -p docs/reference/pocketbase-versions
-cat > "docs/reference/pocketbase-versions/$version.md" <<EOF
+mkdir -p docs/internals/pocketbase-versions
+cat > "docs/internals/pocketbase-versions/$version.md" <<EOF
 # PocketBase $version
 
 - Status: $status
@@ -104,7 +104,7 @@ cat > "docs/reference/pocketbase-versions/$version.md" <<EOF
 - Result: $result
 - Gaps: $other runtime not executed on this host.
 EOF
-echo "pocketbase $version: $result (docs/reference/pocketbase-versions/$version.md)"
+echo "pocketbase $version: $result (docs/internals/pocketbase-versions/$version.md)"
 if [ "$result" = pass ]; then
   echo "once approved, publish the verified zips to the mirror: scripts/publish-runtimes.sh"
 fi

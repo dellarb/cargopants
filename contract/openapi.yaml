@@ -6,7 +6,7 @@ info:
   description: |
     Authoritative V1 contract. This document says "the platform" throughout;
     the product name is served as `product` by discovery. Operator variables are
-    written bare, unprefixed (see docs/reference/naming.md).
+    written bare, unprefixed (see docs/settings.md).
 
     **Status markers.** Every operation carries `x-status` (`implemented` or
     `planned`) and `x-phase` (the phase that implements it). `x-scopes` lists

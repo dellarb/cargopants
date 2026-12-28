@@ -1,6 +1,6 @@
 //! The served contract and skill guide. The checked-in sources keep the cookie-name
 //! placeholder; the real name is substituted here from the naming constants, so it
-//! cannot drift (docs/reference/naming.md). D116: operator variables are bare, unprefixed names
+//! cannot drift (docs/settings.md). D116: operator variables are bare, unprefixed names
 //! and need no substitution.
 
 use crate::naming::{SESSION_COOKIE_INSECURE, SESSION_COOKIE_SECURE};

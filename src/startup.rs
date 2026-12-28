@@ -90,7 +90,7 @@ pub async fn build(
             "{} does not match this platform DB (wrong key), which holds encrypted values; \
              refusing to start. Restore the key that encrypted this data or start the image \
              that produced it. Setting a different key is not a rotation and nothing was \
-             changed; see docs/reference/credentials.md.",
+             changed; see docs/keys.md.",
             source.describe(&key_file)
         );
         Some(crypto)

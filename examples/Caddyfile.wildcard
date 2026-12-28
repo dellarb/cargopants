@@ -3,7 +3,7 @@
 #     caddy run --config examples/Caddyfile.wildcard --adapter caddyfile
 # Point *.example.com at this host, and set the platform's base domain to example.com.
 # A wildcard certificate is proved through DNS, so this needs a Caddy that includes your DNS
-# provider's module: docs/reference/reverse-proxy.md, "One wildcard for every app".
+# provider's module: docs/proxy.md, "One wildcard for every app".
 # tests/e2e/test_hostnames.py runs this file with Caddy's own test certificates.
 {
 	# Another provider: change this line to the one its module documents.

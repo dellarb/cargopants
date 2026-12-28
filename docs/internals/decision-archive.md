@@ -402,7 +402,7 @@ setting. The SMTP connection and message encoding are D125's.
   credential or bespoke engine: the archive is a file under `<data>/backups`,
   the single bind mount the deployment already has. Archives are **full
   copies without deduplication**; storage is bounded by count rotation, not by
-  content addressing, and is disclosed as such in `docs/reference/production.md`.
+  content addressing, and is disclosed as such in `docs/limits.md`.
 - **Location and identity.** `<data>/backups/<app id>/<trigger>/<backup id>.zip`
   with the trigger `scheduled` or `pre_activation` and a 64-character
   lowercase-hex random ID. The path embeds the app's immutable ID and the
@@ -495,7 +495,7 @@ setting. The SMTP connection and message encoding are D125's.
   and cannot read them, and there is no download endpoint — the archives are
   reachable only through the platform's own restore path on the host. The
   operator must protect the data mount and any copy taken of it; this is
-  documented in `docs/reference/production.md` and `docs/reference/credentials.md`.
+  documented in `docs/limits.md` and `docs/keys.md`.
 - **Scope of the API.** Three host-scope operations: read settings, history
   and status; patch settings (CSRF required); restore (CSRF required, explicit
   confirmation). App keys cannot read, configure or restore backups. There is
@@ -704,16 +704,16 @@ with the remote snapshot ID and clears the state. Failed or interrupted
 uploads emit a backup failure alert and use the same capture for a verified
 local ZIP (`fallback`). If publication fails, retain the stage and alert.
 Restart recovers unfinished jobs locally. Only published backups rotate.
-See [production](../reference/production.md) for the host-loss window and recovery.
+See [production](../backups.md) for the host-loss window and recovery.
 
 ### D115 — Product rename and the dev-host cutover (extends D4, D74, D75)
 
 The working title changes (the current name and every value below are in
-`docs/reference/naming.md`). Only product-derived surfaces change; every name fixed by
+`docs/internals/naming.md`). Only product-derived surfaces change; every name fixed by
 the spec stays (`PLATFORM_*`, `platform.db`, `platform.key`, the app and
 backup layout, app hostnames, `/api/v1`).
 
-- **Renamed constants** (`docs/reference/naming.md`, `src/naming.rs`): `PRODUCT_NAME`,
+- **Renamed constants** (`docs/internals/naming.md`, `src/naming.rs`): `PRODUCT_NAME`,
   `ENV_PREFIX`, `IMAGE_NAME`, `KEY_TOKEN_PREFIX`, the four session and
   admin-grant cookie names, and the launcher (`<PROCESS_TITLE>-launcher`).
   `BINARY_NAME` stays the neutral gateway executable (and Compose healthcheck
@@ -775,7 +775,7 @@ backup layout, app hostnames, `/api/v1`).
 - No new endpoint and no new CLI command; `409 supplied_key` is the only new
   error code. There is no rotation machinery, no live key access and no
   recovery endpoint: the operator-held credentials are the recovery path (see
-  [credentials.md](../reference/credentials.md)).
+  [keys.md](../keys.md)).
 
 *Rationale:* Compose already manages the environment on every start, so a
 credential that is re-applied from it is the smallest mechanism that makes
@@ -1144,7 +1144,7 @@ the catalogue's binaries are downloaded when needed.)
   protection and authentication (D29, the 0.42 `Authorization` middleware), JS hooks and
   migrations, cron discovery and sleeping workers (D36/D40), settings encryption (D80),
   backup, restore and import, the sandbox and outbound broker (D35, D49), and review the
-  upstream release notes. Record the result in `docs/reference/pocketbase-versions/<version>.md`
+  upstream release notes. Record the result in `docs/internals/pocketbase-versions/<version>.md`
   (date, source, checksums, commands/results, architecture, pass/fail and gaps) using
   `scripts/add-pocketbase.sh <version>`; that record is the canonical status history and is
   updated with every catalogue change. A version with a known upstream regression is not
@@ -1156,7 +1156,7 @@ the catalogue's binaries are downloaded when needed.)
 - **Catalogue.** The supported catalogue is broader than one line per minor: today
   `0.39.11`, `0.40.6`, `0.42.3`, `0.43.1` and `0.43.3` (newest still the default for new
   apps; existing pins untouched). Each entry is one exact upstream release, never a range,
-  and every entry has its own dated record in `docs/reference/pocketbase-versions/` with the
+  and every entry has its own dated record in `docs/internals/pocketbase-versions/` with the
   source, checksums, validation and gaps. Only the latest safe patch of a line is listed;
   a release with a known upstream security fix pending (0.39.0–0.39.6, 0.39.7–0.39.10,
   0.40.0–0.40.5, 0.42.0–0.42.2, 0.43.0–0.43.2) is excluded; 0.41.1 was added once its official

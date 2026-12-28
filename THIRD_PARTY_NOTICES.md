@@ -33,7 +33,7 @@ under [AGPL-3.0-only](LICENSE). Upstream components keep their own licences.
 The runtime image holds this document, the project's `LICENSE` and
 `THIRD_PARTY_LICENSES.txt` (the Rust crates' licence texts, collected at build time) in
 `/usr/share/doc/<binary>/`, where `<binary>` is the gateway's `BINARY_NAME` (see
-[configuration names](docs/reference/naming.md)). The Debian packages keep their own
+[configuration names](docs/internals/naming.md)). The Debian packages keep their own
 `/usr/share/doc/<package>/copyright` files. `Cargo.lock` records the exact crate versions and
 `pocketbase.lock` the PocketBase versions and SHA-256 digests; the corresponding sources are
 on crates.io, the Debian source mirror and the upstream repositories above.
