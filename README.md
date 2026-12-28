@@ -23,7 +23,7 @@ services:
   cargopants:
     image: ghcr.io/dellarb/cargopants:latest
     ports:
-      - "127.0.0.1:8080:8080"
+      - "8080:8080"
     volumes:
       - ./data:/data
 ```
@@ -33,7 +33,7 @@ Start it and save the sign-in key printed once in the log.
 docker compose up -d
 ```
 
-Open [the dashboard](http://manage.localhost:8080), paste the key and click **Try the sample** or **Connect an agent** and hand the prompt to your favorite coding harness with a description of your app.
+Open http://[yourhost]:8080, paste the key and click **Try the sample** or **Connect an agent** and hand the prompt to your favorite coding harness with a description of your app.
 
 Ready for real names and HTTPS? See [Install on a server](docs/install.md).
 
