@@ -24,18 +24,22 @@ services:
       - "8080:8080"
     environment:
       MANAGEMENT_KEY: "<generate one with: openssl rand -hex 32>"
+      BASE_DOMAIN: 192-168-1-20.sslip.io
     volumes:
       - ./data:/data
 ```
+
+Replace `192-168-1-20` with your server's IP address, dots as dashes. `BASE_DOMAIN` takes the hostname only, no `http://` or port. Then start it:
 
 ```sh
 docker compose up -d
 ```
 
-On the same machine, open http://cargopants.localhost:8080, paste your `MANAGEMENT_KEY` and click **Try the sample** or **Connect an agent** and hand the prompt to your favorite coding harness with a description of your app.
+Open http://cargopants.192-168-1-20.sslip.io:8080, paste your `MANAGEMENT_KEY` and click **Try the sample** or **Connect an agent** and hand the prompt to your favorite coding harness with a description of your app. Apps are then at addresses like http://app1.192-168-1-20.sslip.io:8080.
 
-Running with https server proxy? [Install it with HTTPS](docs/install.md) and set `BASE_DOMAIN=mydomain.com`. Apps are then at
-`app1.mydomain.com` with the management interface and api at cargopants.mydomain.com, one wildcard certificate covers them all, and any app can have [its own domain](docs/addresses.md).
+That is for testing on a trusted LAN only: plain HTTP, and [sslip.io](https://sslip.io) is a free wildcard DNS service that needs no account or setup. Some routers block private IP addresses in public DNS answers; if the name doesn't open, run a wildcard DNS server on your LAN instead. On the same machine, http://cargopants.localhost:8080 still works without `BASE_DOMAIN`.
+
+Cargo Pants uses subdomains to separate apps from the management interface. For regular use, set `BASE_DOMAIN=mydomain.com` behind an HTTPS reverse proxy, as in [install it with HTTPS](docs/install.md). Apps are then at `app1.mydomain.com` with the management interface and api at cargopants.mydomain.com, one wildcard certificate covers them all, and any app can have [its own domain](docs/addresses.md).
 
 <p align="center"><img src="docs/brand/marketing/cargopants-terminal.gif" width="860" alt="Simulated time-lapse of a coding agent deploying a room booking app to Cargo Pants, followed by a confirmed booking"></p>
 

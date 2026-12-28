@@ -574,8 +574,9 @@ and a new value takes effect at the next start. To make an unset one visible, `G
 `management_host_defaulted`, true when neither it nor `BASE_DOMAIN` (D151) was set and the D139 default is
 in use. Both come from the process configuration, not the database, and are not accepted in a
 `PATCH` (`400 bad_request`). While `management_host_defaulted` is true the signed-in dashboard
-shows a red banner on every view naming `BASE_DOMAIN` and saying to restart; it is not
-dismissible, because there is nothing in the UI to change it to.
+shows an informational banner on every view naming `BASE_DOMAIN` for LAN testing or an HTTPS
+reverse proxy and saying to restart; it is not dismissible, because there is nothing in the UI to
+change it to.
 
 ### D151 — BASE_DOMAIN names everything (extends D51, D139, D150)
 

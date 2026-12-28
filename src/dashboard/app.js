@@ -887,8 +887,8 @@
     while (slot.firstChild) slot.removeChild(slot.firstChild);
     if (!state.authenticated || !state.hostDefaulted) return;
     var host = state.managementHost || location.hostname;
-    slot.appendChild(alertBox("error", "BASE_DOMAIN is not set",
-      "This only opens on the machine it runs on, at " + host + ". To use your own domain, set BASE_DOMAIN in your container environment and restart."));
+    slot.appendChild(alertBox("info", "Local-only address",
+      "This only opens on this machine, at " + host + ". To use it from other devices, set BASE_DOMAIN for LAN testing or an HTTPS reverse proxy, then restart."));
   }
 
   /* D84: the image's PocketBase catalogue (oldest first) and the default for new apps. */

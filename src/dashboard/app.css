@@ -923,6 +923,7 @@ details.card > div > p:first-child { margin-top: 0; }
 .alert.success > strong { color: var(--ok); }
 .alert.warning { border-color: color-mix(in srgb, var(--warn) 30%, transparent); background: var(--warn-bg); }
 .alert.warning > strong { color: var(--warn); }
+.alert.info { background: var(--sunken); }
 /* D150: the unset-management-host banner sits above every view, at the page width. */
 .host-banner { max-width: var(--page-w); margin: 0 auto; padding: 1rem var(--page-pad) 0; }
 .host-banner:empty { display: none; }

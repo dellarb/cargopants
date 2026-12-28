@@ -8040,7 +8040,7 @@
           "management_host_defaulted": {
             "type": "boolean",
             "readOnly": true,
-            "description": "D150: true when neither `MANAGEMENT_HOST` nor `BASE_DOMAIN` was set and the D139 default is in use; the dashboard then shows a red banner on every view."
+            "description": "D150: true when neither `MANAGEMENT_HOST` nor `BASE_DOMAIN` was set and the D139 default is in use; the dashboard then shows an informational local-only banner on every view."
           },
           "unknown_app_redirect_url": {
             "type": [

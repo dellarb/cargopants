@@ -18,8 +18,9 @@ use Chrome, Edge or Firefox, or add them to your hosts file, one for the dashboa
 the dashboard's address. Opening the server by its IP address does this. Check the name, the
 [base domain](addresses.md#check-it), and that your proxy keeps the original `Host` header.
 
-**"BASE_DOMAIN is not set".** You're on the default address, which only works on the machine itself. That's
-fine for a trial. For a server, set it in `.env` to [your own domain](addresses.md).
+**"Local-only address".** You're on the default address, which only works on the machine itself. That's
+fine for a trial. To reach it from other devices, set `BASE_DOMAIN` in `.env` to [a domain of your
+own](addresses.md), or to a hostname that points at this server for LAN testing.
 
 **I sign in and land back at the sign-in page.** `COOKIE_SECURE` is `true` but the page is plain HTTP.
 Use HTTPS, or the quick start's Compose file for a trial.
