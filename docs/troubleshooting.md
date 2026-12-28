@@ -26,11 +26,19 @@ Use HTTPS, or the quick start's Compose file for a trial.
 
 **"Nothing in this pocket yet".** The app has no live release. Open **Releases** and choose **Deploy**.
 
-**A deploy failed.** Read the app's **Logs**. The previous release is running again, but migrations that
-ran are not undone.
+**A deploy failed.** Check the app's **Logs** and the
+[activation result](../contract/SKILL-reference.md). Code recovery keeps any migrations already applied.
 
-**`runtime_unavailable`.** The server couldn't download PocketBase, which it does once per version. Allow
-outbound HTTPS to `github.com` and `*.githubusercontent.com`, and try again.
+- `reverted` means the previous code started successfully. Fix the new release before trying again.
+- `revert_failed` means both starts failed. The previous version stays selected and the mode
+  stays unchanged. Check both errors and deploy a working release.
+- A failed first launch leaves the app undeployed. Correct the error and deploy again.
+
+**An interrupted restore is still in maintenance.** Check the host log for storage or permission
+errors. Preserve the rollback files. Recovery retries automatically while other apps can serve.
+
+**`runtime_unavailable`.** Check [outbound HTTPS and the runtime cache](reference/production.md#pocketbase-downloads).
+The gateway tries the mirror and then the official site. Retry once connectivity returns.
 
 **The first visit is slow.** Apps sleep when idle and wake on a request. Set the app's mode to **Always
 on** to keep it awake.

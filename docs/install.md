@@ -1,6 +1,6 @@
 # Install on a server
 
-The [quick start](../README.md#quick-start) only answers on the machine itself. For a server you need
+The [quick start](../README.md#quick-start) binds to loopback. For a server you need
 a domain, one DNS record and an HTTPS proxy. Examples here use `example.com` throughout.
 
 You need Linux on AMD64 with Docker and Compose 2.24 or later. There is an ARM64 image too, but it is
@@ -72,7 +72,7 @@ Everything has a working default. To change one, put it in `.env` and run `docke
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `MANAGEMENT_HOST` | `manage.localhost` | Where the dashboard and API answer |
-| `MANAGEMENT_KEY` | generated | Your own sign-in key, 32 characters or more. A new value [replaces the old one](reference/credentials.md#replacing-the-management-key) |
+| `MANAGEMENT_KEY` | generated | Your own sign-in key, 32–256 printable ASCII characters without spaces. A new value [replaces the old one](reference/credentials.md#replacing-the-management-key) |
 | `PLATFORM_IMAGE` | built from source | The image to run. Pin a version tag to upgrade by hand |
 | `PLATFORM_DATA_PATH` | `./data` | Where everything is stored |
 | `PLATFORM_HTTP_PORT` | `8080` | The port on `127.0.0.1` for your proxy |

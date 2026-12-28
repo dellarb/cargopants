@@ -26,7 +26,7 @@ This is the one statement of what the platform assumes and promises. The
 | Secret variables | sealed in `platform.db` (D12) |
 | Encryption key | `<data>/platform.key` or `ENCRYPTION_KEY` (D12) |
 | Configured management key | `MANAGEMENT_KEY`; only its hash in `platform.db` (D45) |
-| Superuser passwords | in transit only (D6); bcrypt in each app's `pb_data` |
+| Superuser passwords | Native password hashes in `pb_data`, sealed managed and latest supplied credentials in the platform DB (D6, D110) |
 | App data | `apps/<id>/pb_data` |
 | App archives (D59, D80) | `<data>/backups/<app>/<trigger>/*.zip`: plain ZIPs of one app's active release, settings and, optionally, its variables (plaintext) and `pb_data`, mode 0600 in 0700 directories owned by the runtime user; a host key can download or delete them |
 | Release code | `apps/<id>/releases/<version>` (immutable) |
@@ -50,10 +50,10 @@ Each must be backed by a test.
 | --- | --- |
 | I1 | Management routes answer only on the management hostname; app hostnames proxy everything to PocketBase except the redemption path `/_/grant/<code>` and `/_/handoff/start`, both inside the reserved `/_` (D76, D105); unknown hosts wake nothing. |
 | I2 | Scope is enforced centrally from the route table; a route without a declared scope cannot be registered. |
-| I3 | Keys are stored only as SHA-256 hashes; tokens appear only in the create response; expired/revoked keys fail on the next request. |
-| I4 | Bootstrap registers at most once; it never re-runs after revocation. ≥ 1 live non-expiring host key always exists. |
-| I5 | Secret values never appear in API responses, errors, argv or the worker environment of another app. In logs, literal redaction at ingest (I14) removes the value ignoring ASCII case; D31 lists what matching cannot catch. |
-| I6 | Plaintext superuser passwords stay out of argv, env, files, logs, responses and `/proc` (D6). The platform stores the latest D6 credential encrypted per app (D105). |
+| I3 | Keys are stored only as SHA-256 hashes; generated tokens are shown once on creation or rotation, including the first-run console banner (D139); expired/revoked keys fail on the next request. |
+| I4 | Automatic first-key generation runs at most once. The configured management key is applied at every start (D45). ≥ 1 live non-expiring host key always exists. |
+| I5 | Secret variables are masked in JSON responses. Plaintext app archives require separate protection (I15). Secrets stay out of other responses, errors, argv or the worker environment of another app. In logs, literal redaction at ingest (I14) removes the value ignoring ASCII case; D31 lists what matching cannot catch. |
+| I6 | Superuser provisioning keeps plaintext passwords out of argv, env, regular files, logs, API results and `/proc` (D6). Protect archives separately (I15). The platform stores the latest D6 credential encrypted per app (D105). |
 | I7 | D49 gives each app its own UID/GID. Workers can write their own pb_data and private tmp, read their releases and composed hooks, and cannot access sibling trees or control-plane files. Seccomp and no-new-privileges are mandatory. A broker restricts explicit binds to the assigned loopback port and enforces D35. Landlock adds path and port restrictions when active. Required launcher setup failure exits 125. |
 | I8 | Only ordinary app variables reach a worker (via the launcher's stdin, never argv, D25); the environment is otherwise cleared except for launcher-set names (D25, and the app's own directory paths, D44). |
 | I9 | Archive extraction writes only under the staging directory; symlinks, hardlinks, special files, escapes, duplicates and oversize entries are refused before publish (D7). |
@@ -67,15 +67,14 @@ Each must be backed by a test.
 | I17 | Unavailable capabilities fail closed and are reported, never silently degraded. |
 | I18 | With egress `off`, every network connect is denied. With `on`, the default for new apps (D109), the broker filters requested destination addresses per D35 and must signal ready for startup per D39. Private destinations are added only when the app also has `PLATFORM_LAN_EGRESS=on` (D66), never by LAN alone, and the same broker still refuses loopback, link-local, cloud metadata and this container's own addresses. |
 | I19 | PocketBase runs app jobs. By default (host setting `scheduled_jobs_may_sleep` off) the platform keeps a known-scheduled on-demand app awake and protects it from idle stop and eviction, so PocketBase can run its jobs; with the setting on, the app may sleep and the wake window protects during the window and observed execution (D36). |
-| I20 | **Worker-key exception to I5/I6/I8.** For an app enrolled in delegated administration (D42) the launcher passes one random per-app PocketBase settings-encryption key to that app's own worker as `PLATFORM_INTERNAL_PB_SETTINGS_KEY` (read once by the launcher from a cleared environment, consumed by PocketBase's `--encryptionEnv`). It is not the managed superuser password, is never in argv, logs, responses or exports, and is visible to code running inside that worker (the trusted-release boundary). The managed identity password is never in argv or the environment. |
+| I20 | **Worker-key exception to I5/I6/I8.** For an app enrolled in delegated administration (D42) the launcher passes one random per-app PocketBase settings-encryption key to that app's own worker as `PLATFORM_INTERNAL_PB_SETTINGS_KEY` (read once by the launcher from a cleared environment, consumed by PocketBase's `--encryptionEnv`). It is not the managed superuser password, is absent from argv, logs and ordinary API responses but included with archived data, and is visible to code running inside that worker (the trusted-release boundary). The managed identity password is never in argv or the environment. |
 
 ## Reserved management routes
 
 The management host owns `/api/v1/*`, `/openapi.json`, `/SKILL.md`, `/SKILL-reference.md` and the
 dashboard at `/`. Nothing on it falls through to an app. On app hosts
-the platform reserves **no** paths; the only interceptions are the native
-dashboard policy (D29, I13) on `/_/` and PocketBase's superuser API routes, and the
-host grant redemption `GET /_/grant/<code>` inside `/_` (D76).
+the gateway gates the native dashboard and superuser API (D29, I13).
+It handles `GET /_/grant/<code>` and `/_/handoff/start` itself (D76, D105).
 The route list was verified against PocketBase 0.43.1 and is pinned by the
 unit test `admin_route_surface`. For the 0.42.3 catalogue entry (D84) the
 route strings embedded in the binary are a subset of 0.43.1's (0.43.1 adds only
@@ -100,11 +99,11 @@ context and refused before any download). The lock has no per-version archive lo
 checksum is of the release zip and is checked at download; a later use checks only owner
 and mode, so whoever can write the data directory as root or the gateway can replace a
 binary. The gateway resolves a binary only from that catalogue and refuses (fails
-closed) an unsupported version, a missing file, a symlink or a writable binary. Nothing
-an app controls (its release, variables, data or archive) can name a path or supply a
-binary; an archive or manifest can only name a version, which must be in the catalogue.
-Pins change only through the host-only runtime upgrade or a restore of data captured
-with another version.
+closed) an unsupported version, a missing file, a symlink or a writable binary. For stock releases, an app cannot choose a binary path.
+Custom native binaries require the server, host and app gates and the same
+launcher isolation (D135). A host or an app key with Deploy may upgrade the
+pin through a checkpoint (D136). Only a host can restore an older pin with
+its corresponding data.
 
 ## Worker transport is HTTP/1 only (D148)
 
@@ -129,23 +128,24 @@ than trusting archive directory entries.
   `0700` directories owned by the runtime user. Workers run as their own
   identity with no capabilities, so an app cannot read another app's archive,
   its own archive, or the backup directory. Only host authority can download it.
-- **No new privileged component.** The ZIP is written by the gateway itself
-  with the data access it already has; there is no backup daemon, tool
-  running with extra capabilities, repository credential or remote backend.
-  The copy is only taken while the app's worker is stopped under its
-  operation lock.
+- **Capture and storage.** The gateway captures a stopped app under its
+  operation lock. Local ZIPs and downloads are plaintext. Optional remote
+  storage uses the included Restic CLI and sealed connection credentials.
+  Keep the repository password separately and use HTTPS for the REST service
+  ([remote recovery](../reference/backups.md#remote-restic-d106)).
 - **Plaintext credentials.** Data includes the managed password and settings
   key, which unlocks mail and storage credentials. Variables includes secrets.
   Protect the mount, downloads and extracted files. A clone retains authentication
-  state, app permissions and network settings. Review trust and override access
+  state. Host imports can retain network settings. Imports by app-creating keys
+  take host defaults (D142). Review trust and override access
   before activation. ZIP checksums detect corruption but anyone able to edit
   an archive can recompute them. Import only from trusted sources.
 - **Restore is bounded and validated.** Only a recorded archive of the same app
   and the exact 64-hex ID can be restored; the ZIP is verified entry by entry
   (paths, sizes, digests), the PocketBase database must pass
-  `PRAGMA integrity_check`, the release tree must hash to the stored release
-  row, and the restored pair must pass readiness before the original is
-  removed. A cross-app restore is impossible; host state and platform secrets
+  `PRAGMA integrity_check` and the release must match its archived digest.
+  Missing release code can be reconstructed (D81). Readiness and commit
+  precede removal of the original. A cross-app restore is impossible; host state and platform secrets
   are never touched.
 
 ## Worker identity and generation

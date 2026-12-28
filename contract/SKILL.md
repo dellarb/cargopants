@@ -78,8 +78,9 @@ curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/apps/$APP/logs?limit=50"
 
 **To update,** bump `version` and repeat steps 3 and 4. A version is never reused.
 
-If a release does not start, the previous code comes back
-(`outcome: reverted`). Migrations that already ran are not undone.
+If a new release fails, check the outcome. `reverted` means the previous code
+started. `revert_failed` means both starts failed. A failed first deploy leaves
+the app undeployed. Applied migrations remain in place.
 
 ## Things that catch people out
 

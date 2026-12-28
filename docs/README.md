@@ -1,30 +1,42 @@
 # Documentation
 
-Start here:
+## Get started
 
-1. [Install](install.md): a server, real names and HTTPS
-2. [Deploy](deploy.md): from the [CLI](cli.md), dashboard, an agent or CI
-3. [Back up and upgrade](backup-and-upgrade.md)
-4. [Troubleshooting](troubleshooting.md)
+1. [Try the sample locally](../README.md#quick-start) or [install a server with HTTPS](install.md).
+2. [Deploy your first app](deploy.md) from a folder, ZIP or the [CLI](cli.md).
+3. [Back up the app and host](backup-and-upgrade.md) before the next upgrade.
 
-## Reference
+## Work with apps
 
-| Page | Look here for |
+| Task | Guide |
 | --- | --- |
-| [Production](reference/production.md) | Limits, whole-host backup, upgrade notes, PocketBase versions |
-| [Reverse proxy](reference/reverse-proxy.md) | Wildcards, Caddy, Nginx Proxy Manager, a private dashboard |
-| [Credentials](reference/credentials.md) | Keys, encryption, rotation and recovery |
-| [Backups](reference/backups.md) | Local ZIPs, Restic, schedules, fresh-host recovery |
-| [Operations](reference/operations.md) | Isolation, sizing, health, logs, alerts and host mail |
-| [Permissions](reference/permissions.md) | What each kind of key can call |
-| [Configuration names](reference/naming.md) | Every environment variable |
-| [PocketBase versions](reference/pocketbase-versions/README.md) | Supported versions and test evidence |
+| Deploy, configure variables or roll back | [Dashboard and deployment](deploy.md) |
+| Build locally and push from a terminal | [CLI](cli.md) |
+| Hand an app to an agent | [Agent setup](deploy.md#with-an-agent) · [Agent guide](../contract/SKILL.md) |
+| Automate releases | [GitHub Actions](../examples/github-actions/README.md) · [curl workflow](../examples/curl-workflow.sh) |
+| Grant access | [Keys and rotation](reference/credentials.md) · [Permissions by operation](reference/permissions.md) |
 
-For agents and scripts, a running host serves its [agent guide](../contract/SKILL.md) at `/SKILL.md`
-and its [API contract](../contract/openapi.yaml) at `/openapi.json`.
+## Operate a host
+
+| Task | Guide |
+| --- | --- |
+| Configure a server | [Production limits](reference/production.md) · [Configuration names](reference/naming.md) |
+| Route traffic | [TLS, wildcards, trusted proxies and private management](reference/reverse-proxy.md) |
+| Monitor the host | [Isolation, sizing, health, logs, alerts and mail](reference/operations.md) |
+| Recover data | [Local archives and Restic](reference/backups.md) · [Whole-host restore](backup-and-upgrade.md#restore-the-whole-host) |
+| Upgrade | [Steps](backup-and-upgrade.md#upgrade-cargo-pants) · [Compatibility notes](reference/production.md#upgrade) · [PocketBase versions](reference/pocketbase-versions/README.md) |
+| Diagnose a failure | [Troubleshooting](troubleshooting.md) |
+
+## API reference
+
+The management host serves the [API contract](../contract/openapi.yaml) at `/openapi.json`,
+the [deployment guide](../contract/SKILL.md) at `/SKILL.md` and the
+[agent reference](../contract/SKILL-reference.md) at `/SKILL-reference.md`.
 
 ## Internals
 
-For contributors: the [specification](internals/v1-spec.md), [app lifecycle](internals/state-machine.md),
-[threat model](internals/threat-model.md), [decisions](internals/contract-decisions.md) and their
-[archive](internals/decision-archive.md), and the [brand assets](brand/README.md).
+Start with the [specification](internals/v1-spec.md), then follow the
+[lifecycle](internals/state-machine.md) or [threat model](internals/threat-model.md).
+The [decisions](internals/contract-decisions.md) explain current choices.
+The [archive](internals/decision-archive.md) preserves earlier designs.
+See also [brand assets](brand/README.md) and [contributing](../CONTRIBUTING.md).

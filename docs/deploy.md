@@ -62,9 +62,10 @@ until each one is set.
 
 ## Undo a deploy
 
-If a release won't start, the previous one comes back by itself. To go back later, choose **Rollback**
-beside an older release. That changes code, not data. Each deploy also takes a backup first, so you can
-restore the [code and data together](backup-and-upgrade.md#restore-an-app).
+If a new release fails to start, the gateway tries the previous release once.
+[Check the outcome](troubleshooting.md#apps) before assuming the app is back online.
+To switch code later, choose **Rollback** beside an older release. Migrations stay applied.
+To recover data too, [restore a backup](backup-and-upgrade.md#restore-an-app) that includes it.
 
 ## What's different from running PocketBase yourself
 

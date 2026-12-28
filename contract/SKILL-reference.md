@@ -337,7 +337,7 @@ curl -s -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/jso
 | `failed` | First deploy failed (app still undeployed), or a retry of the active version failed | fix and retry |
 | `interrupted` | The platform restarted, or could not record the outcome; nothing was retried | re-read state, retry if needed |
 
-`422 deploy_backup_impossible` means the backup that precedes every deploy does not fit:
+`422 deploy_backup_impossible` means the required deploy backup does not fit:
 nothing changed and the app still runs. Tell the operator; retrying does not help.
 
 On failure the answer is `422 activation_failed`; `details.errors[]` gives
@@ -697,22 +697,16 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
 # GET|PATCH /api/v1/backup-deploy  (enabled, selection, apps, keep; default on, all apps, 3)
 ```
 
-- **What is captured.** One ZIP of the app's active release tree and settings, plus
-  two optional parts (D80): `variables` (every variable, secret ones in
-  **plaintext**) and `data` (`pb_data`: PocketBase databases and local uploads), together,
-  while the worker is stopped under maintenance. The platform DB, keys, logs, other apps
-  and external storage are not included. Archives are full copies (no deduplication), so
-  expect each one to be about the size of `pb_data`. Take one on demand with
-  `POST /api/v1/apps/$APP/backups`. Data in an archive is made portable on a private copy
-  (the managed account removed, settings readable without this host's key, the PocketBase
-  SMTP password dropped), so a data restore puts the app's own managed account back and
-  the SMTP password must be entered again.
-- **Where.** `<data>/backups/<app>/<trigger>/<id>.zip`, mode 0600 in 0700
-  directories owned by the platform user. They are plain, **unencrypted**
-  ZIPs (they contain PocketBase account data and password hashes, and secrets when
-  they hold variables), have no passphrase, and are never uploaded anywhere.
-  `GET …/backups/$ID/download` streams one; `DELETE …/backups/$ID` removes one.
-  Protect the data mount and every copy. `POST …/backups/import` (multipart `archive`) attaches an uploaded archive of the same app to its history without restoring it (D93); an archive of another app is refused.
+- **Capture.** `POST /api/v1/apps/$APP/backups` captures a stopped app's active
+  release and settings. Optional `variables` include plaintext secrets. Optional
+  `data` includes native accounts, the managed identity, databases and local uploads.
+  Host credentials, other apps and external storage are excluded.
+- **Storage.** Local ZIPs under `<data>/backups/<app>/<trigger>/<id>.zip` and
+  downloaded ZIPs are unencrypted. Remote Restic uses encrypted, deduplicated
+  snapshots. Protect every copy. `GET …/backups/$ID/download` downloads an archive
+  and `DELETE …/backups/$ID` removes it. `POST …/backups/import` (multipart
+  `archive`) attaches an archive of the same app to its history without restoring it.
+
 - **Types.** `manual` (`POST /api/v1/apps/$APP/backups`, optional `notes`), `scheduled`
   (made by a schedule, which stores its ID and starts with its name as the notes) and
   `deploy` (before an activation replaces an existing release; notes start as
@@ -743,9 +737,9 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
   kept until the restored pair starts. The archive is self-contained (D81):
   if this app's release row or tree is missing or damaged, the release is
   rebuilt from the archive, published and recorded, and the result reports
-  `release_recovered: true`. Any failure or interruption puts the previous
-  release, data and variables back. Restoring never changes host settings,
-  keys, routing or the platform DB, and only this app's archive can be restored.
+  `release_recovered: true`. Failure or interruption triggers rollback. If recovery cannot safely finish,
+  the app stays in maintenance while the gateway retries. Restore preserves
+  host settings, platform keys and routing. Only this app's archive can be restored.
 
 ## Notifications (host settings, D41, D134)
 

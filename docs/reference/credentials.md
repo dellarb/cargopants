@@ -1,19 +1,14 @@
 # Credentials: encryption key and management API key
 
-The platform takes **two independent credentials from the operator's
-environment** (or, for the encryption key only, from the data directory).
-They do different jobs and neither one implies the other:
+The encryption key protects stored secrets. The management key grants host access.
+Both have automatic first-run defaults. Back up each separately.
 
-| Credential | Variable | What it protects | Where it lives |
-| --- | --- | --- | --- |
-| Encryption key | `ENCRYPTION_KEY` | Secret variables and notification settings at rest in `platform.db` | The variable, or `<data>/platform.key` |
-| Management API key | `MANAGEMENT_KEY` | Authenticating to the management API as a host key | The variable only; the DB keeps its SHA-256 hash |
+| Credential | Default | Operator override |
+| --- | --- | --- |
+| Encryption key | Private `<data>/platform.key` | `ENCRYPTION_KEY` |
+| Host sign-in | Generated `first-run` key shown once in the log | `MANAGEMENT_KEY`, applied at each start |
 
-Neither is a one-time secret: both are read at every start. This guide is
-about operator handling only — the [naming table](naming.md) lists the
-variables, [contract-decisions.md](../internals/contract-decisions.md) (D12, D45) records
-the rules, and [production.md](production.md) covers the rest of the
-deployment.
+See [configuration names](naming.md) and [production prerequisites](production.md).
 
 There is **no recovery command and no recovery endpoint**. The operator-held
 credentials below are the recovery path.
@@ -98,10 +93,10 @@ hash. The value is never stored, logged or returned.
   any other) so removing the variable never locks you out silently.
 - **Unsafe values are refused**: empty, shorter than 32 characters, longer
   than 256 or containing whitespace fails startup. So does a value that is
-  already the token of another key (for example a key issued through the API, or
-  a first key you have since revoked):
-  the start reports the collision and changes nothing, so one token can never
-  silently become two keys.
+  already the token of another key, including a revoked first key. The exception is
+  adoption when no row is currently supplied. An enabled, unrevoked host key
+  named `first-run`, `bootstrap` or `management` can become the managed row
+  with its existing token and ID (D45).
 
 `BOOTSTRAP_KEY`, the older first-start variable, is gone (D122). A key registered
 with it keeps working. To manage that key from the env file, rename the variable
@@ -158,7 +153,7 @@ Rules an operator should know before handing one out:
   no PocketBase record, user or settings access is added. `delete_apps` lets
   the key delete any app in its own set, with the usual `?confirm=<id>`;
   without scope there is nothing to delete. Deleting an app frees its slot.
-  Creating via a key sends the ID (and optionally `mode`); hostnames at
+  Creating via a key sends the ID (and optionally `mode` and `pocketbase`); hostnames at
   creation and a superuser stay host-only. Because the created app carries
   Deploy, the key adds, promotes and removes its external custom hostnames
   afterwards through the hostname operations (D92).
@@ -262,29 +257,8 @@ somewhere else.
 
 ## Stopped data backup
 
-For local Docker on Linux, run from the directory that holds `compose.yaml`.
-Verify your separate copy of the effective key first. Choose a private
-backup location outside the data mount. This example uses the home directory.
-Keep the image ID, archive path, checksum and absolute mount source in your
-recovery records. Never print the full container environment.
-
-```sh
-set -eu
-umask 077
-container=$(docker compose ps -q platform)
-data=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$container")
-test -n "$data" && test "$data" != / || exit 1
-docker inspect --format '{{.Image}}' "$container"
-archive=$(mktemp "$HOME/platform-backup.XXXXXXXX.tar")
-printf 'Data directory %s\nArchive %s\n' "$data" "$archive"
-docker compose stop
-sudo tar -C "$data" --exclude='./platform.key' -cpf - . > "$archive"
-sha256sum "$archive"
-```
-
-Protect the archive as sensitive native app data. It contains the contents
-of the mount, including hidden files, without a wrapping directory.
-Keep the matching image available. A later restore loses intervening writes.
+Follow the [whole-host backup procedure](../backup-and-upgrade.md#back-up-the-whole-host).
+Keep the encryption key and environment file in a separate secret store.
 
 ## Restoring from a backup
 
@@ -313,8 +287,12 @@ Keep the matching image available. A later restore loses intervening writes.
    set `ENCRYPTION_KEY` to the key that encrypted it. Either is fine;
    the variable wins when it is non-empty. Restore the file with the original
    mapped owner and mode `0600` when using the file.
-3. Select the saved image before starting the container. Check `GET /api/v1/info` on the management
-   hostname, then verify an app that uses a secret can start and use it.
+3. Restore the matching Compose configuration, preserving the encryption key
+   from step 2. Use the previous immutable image tag in `PLATFORM_IMAGE`.
+   If you kept the image locally by ID, tag it with
+   `docker tag "$image_id" cargopants:recovery` and set `PLATFORM_IMAGE=cargopants:recovery`.
+   Run `docker compose up -d --no-build --pull never --wait` with the image present.
+   Check `GET /api/v1/info` on the management hostname, then start an app that uses a secret.
    The variables API masks secret values.
 
 If step 2 is wrong, the start refuses with an actionable message and changes
@@ -336,7 +314,7 @@ user (and you) can read, and encrypt it with your own tooling if it leaves the
 host. Back up the encryption key and the management key **separately**, exactly
 as described above; a backup of an app cannot recover either.
 
-The archives are rotated automatically (count per app and trigger). A host key can
+Scheduled and deploy archives rotate by count. Delete manual archives explicitly. A host key can
 download or delete one (D80); the downloaded file is plain too, so keep it as you
 would the data mount, and encrypt it with your own tooling if it leaves the host.
 There is no passphrase. Restore is a platform operation and validates the archive

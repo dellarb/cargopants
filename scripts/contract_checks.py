@@ -258,17 +258,82 @@ def check_naming(files):
     return problems
 
 
+def markdown_anchors(text):
+    """GitHub-style fragments for the ATX headings and explicit IDs in our guides."""
+    text = re.sub(r"^```.*?^```\s*$", "", text, flags=re.M | re.S)
+    anchors = set(re.findall(r'<a (?:name|id)="([^"]+)"', text))
+    for heading in re.findall(r"^#{1,6}\s+(.+)$", text, re.M):
+        base = re.sub(r"[^\w -]", "", heading.lower()).replace(" ", "-")
+        anchor, n = base, 0
+        while anchor in anchors:
+            n += 1
+            anchor = f"{base}-{n}"
+        anchors.add(anchor)
+    return anchors
+
+
 def check_links(files):
     problems = []
+    headings = {}
     for f in files:
         if f.suffix != ".md":
             continue
-        for target in re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)", f.read_text()):
+        for target in re.findall(r"\]\(([^)\s]+)\)", f.read_text()):
             if re.match(r"[a-z]+:", target):
                 continue
-            if not (f.parent / target).exists():
+            path, _, fragment = target.partition("#")
+            dest = (f.parent / path).resolve() if path else f
+            if not dest.exists():
                 problems.append(f"{_rel(f)}: broken link {target}")
+            elif fragment and dest.suffix == ".md":
+                if dest not in headings:
+                    headings[dest] = markdown_anchors(dest.read_text())
+                if fragment not in headings[dest]:
+                    problems.append(f"{_rel(f)}: missing heading {target}")
     return problems
+
+
+def check_decision_index(text):
+    problems = []
+    index = text.split("## Topics\n", 1)[-1].split("\n## ", 1)[0]
+    entries = []
+    for topic, links in re.findall(r"^- \[(.+?)\]\(#[^)]+\)(.*?)(?=^- |\Z)", index, re.M | re.S):
+        for label, target in re.findall(r"\[(D\d+)\]\(#(d\d+)--", links):
+            entries.append((topic, label, target))
+    ids = {}
+    topic = None
+    for line in text.splitlines():
+        if line.startswith("## "):
+            topic = line[3:]
+        match = re.match(r"### (D\d+)\b", line)
+        if match:
+            key = match[1]
+            if key in ids:
+                problems.append(f"duplicate decision {key}")
+            ids[key] = topic
+            retired = "superseded by" in line.lower()
+            if topic in (None, "Topics") or retired != (topic == "Superseded"):
+                problems.append(f"{key}: wrong decision topic {topic}")
+    if not ids or entries != [(topic, key, key.lower()) for key, topic in ids.items()]:
+        problems.append("decision index must list each ID once under its topic in document order")
+    return problems
+
+
+def check_catalogue(versions, production, history):
+    problems = []
+    for page, text in (("production", production), ("version history", history)):
+        rows = re.findall(r"^\| (\d+\.\d+\.\d+) \| ([^|]+)", text, re.M)
+        offered = [v for v, status in rows if page == "production" or status.startswith("Supported")]
+        if sorted(offered) != sorted(versions):
+            problems.append(f"{page}: supported versions differ from pocketbase.lock")
+    return problems
+
+
+def check_permission_examples(files):
+    retired = re.compile(r'"(read_records|edit_records|manage_users|administer_app)"\s*:')
+    return [f"{_rel(f)}: retired permission in request example" for f in files
+            if f.suffix == ".md" and f.name not in ("decision-archive.md", "CHANGELOG.md")
+            and retired.search(f.read_text())]
 
 
 def render(spec):
@@ -292,6 +357,10 @@ def all_checks():
             + check_state_machine(spec, docs["state-machine.md"])
             + check_error_codes(spec_text, docs_text)
             + check_decision_refs(list(docs.values()) + [spec_text], docs["contract-decisions.md"])
+            + check_decision_index(docs["contract-decisions.md"])
+            + check_catalogue(json.loads((ROOT / "pocketbase.lock").read_text())["versions"],
+                              docs["production.md"], (DOCS / "reference/pocketbase-versions/README.md").read_text())
+            + check_permission_examples(files)
             + check_archive(docs["decision-archive.md"], docs["contract-decisions.md"])
             + check_naming(files) + check_links(files) + check_rendered(spec))
 

@@ -8,7 +8,10 @@ whole host, see [the production guide](production.md#back-up-the-host).
 Backup policy is host-level (D83): the dashboard **Backups** page holds named
 schedules and the deploy policy (API: `/api/v1/backup-schedules`,
 `/api/v1/backup-deploy`). Deploy backups are on by default for every app, three
-kept; no schedule exists until you add one. Schedules read their cron in the host
+kept. The first deploy has no release to capture. You can exclude apps or disable
+the policy. Replacing an active release always requires a full checkpoint if
+either release uses a custom runtime (D135). Runtime upgrades independently
+require a manual checkpoint (D84). No schedule exists until you add one. Schedules read their cron in the host
 timezone: the `timezone` host setting (dashboard **Host** page), else the server's `TZ` (needs
 tzdata), else UTC; the page shows which. Changing the setting restarts each schedule from now.
 The dashboard shows all times in the set zone. PocketBase app cron jobs are not affected.

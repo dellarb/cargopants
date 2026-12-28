@@ -59,9 +59,9 @@ required key switch. App-key discovery is independent of switches.
 | DELETE | /api/v1/keys/{key_id} | – | ✓ | – | 1 | last non-expiring host key protected (D3); the one revocation path for every key shape; `purge=true` deletes an already revoked or expired row (D63) | |
 | POST | /api/v1/keys/{key_id}/rotate | – | ✓ | – | 1 | replaces one key's token in place, any key shape (D65); the supplied management key is rotated through its variable (`409 supplied_key`, D45) | |
 | GET | /api/v1/apps | – | ✓ | ✓ | 1 | an app key sees only the apps its own credential names, and only those; optional passive refresh leaves session idle time unchanged (D10) | |
-| POST | /api/v1/apps | – | ✓ | ✓ | 1 | optional human superuser; every app also gets its own managed identity, with no delegated access (D70); an app key only with the `create_apps` duty of an app-set key, ID and mode only, Deploy-bundle grant (Deploy and Upload Releases), capped by `max_apps` (D64) | |
+| POST | /api/v1/apps | – | ✓ | ✓ | 1 | optional human superuser; managed identity by default (D70, D110); an app key only with the `create_apps` duty of an app-set key, ID, optional mode and version pin, Deploy-bundle grant (Deploy and Upload Releases), capped by `max_apps` unless unlimited (D64) | |
 | POST | /api/v1/apps/{id}/runtime-upgrade | – | ✓ | ✓ | 11 | checkpointed move to a newer PocketBase runtime (D84); an app key with Deploy on this app only (D136) | deploy |
-| POST | /api/v1/apps/{id}/superusers | – | ✓ | – | 1 | create native superuser (D6), latest credential encrypted for sign-in (D105) | |
+| POST | /api/v1/apps/{id}/superusers | – | ✓ | – | 1 | create native superuser (D6), latest credential encrypted, managed identity used for one-click sign-in (D119) | |
 | POST | /api/v1/apps/{id}/admin-access | – | ✓ | – | 11 | dashboard session + CSRF only; a bearer host key gets `403 forbidden_scope`; one-time code that opens the app's native admin for that browser (D76); for an app with healthy managed access the same click also signs in as the managed superuser (D119) | |
 | PUT | /api/v1/apps/{id}/managed-access | – | ✓ | – | 11 | create or remove the platform-managed PocketBase account of one app (D110); while off, `409 managed_access_disabled` on the managed-account features (users, data, settings, superusers, host mail, one-click admin); an interrupted change resumes automatically (D111) | |
 | PUT | /api/v1/apps/{id}/custom-runtime | – | ✓ | – | 11 | the app's custom-runtime switch (D135); `422` while the server or host switch is off | |
@@ -127,11 +127,11 @@ required key switch. App-key discovery is independent of switches.
 | GET | /api/v1/apps/{id}/pocketbase/accounts/{collection}/{record} | – | ✓ | – | 10 | D46 | |
 | PATCH | /api/v1/apps/{id}/pocketbase/accounts/{collection}/{record} | – | ✓ | – | 10 | D46 | |
 | DELETE | /api/v1/apps/{id}/pocketbase/accounts/{collection}/{record} | – | ✓ | – | 10 | D104 | |
-| GET | /api/v1/apps/{id}/pocketbase/superusers | – | ✓ | – | 10 | D69, managed account read-only | |
-| POST | /api/v1/apps/{id}/pocketbase/superusers | – | ✓ | – | 10 | D69, managed account read-only | |
-| GET | /api/v1/apps/{id}/pocketbase/superusers/{record} | – | ✓ | – | 10 | D69 | |
-| PATCH | /api/v1/apps/{id}/pocketbase/superusers/{record} | – | ✓ | – | 10 | D69, edit email/password or revoke tokens | |
-| DELETE | /api/v1/apps/{id}/pocketbase/superusers/{record} | – | ✓ | – | 10 | D69 | |
+| GET | /api/v1/apps/{id}/pocketbase/superusers | – | ✓ | – | 10 | D127, managed account read-only | |
+| POST | /api/v1/apps/{id}/pocketbase/superusers | – | ✓ | – | 10 | D127, managed account read-only | |
+| GET | /api/v1/apps/{id}/pocketbase/superusers/{record} | – | ✓ | – | 10 | D127 | |
+| PATCH | /api/v1/apps/{id}/pocketbase/superusers/{record} | – | ✓ | – | 10 | D127, edit email/password or revoke tokens | |
+| DELETE | /api/v1/apps/{id}/pocketbase/superusers/{record} | – | ✓ | – | 10 | D127 | |
 | GET | /api/v1/apps/{id}/pocketbase/settings | – | ✓ | – | 10 | D42 | |
 | PATCH | /api/v1/apps/{id}/pocketbase/settings | – | ✓ | – | 10 | D42 | |
 
@@ -145,7 +145,7 @@ required key switch. App-key discovery is independent of switches.
 | Restart, start or stop an app | host, app with Deploy (own app only, D64) |
 | Enable or disable an app (D79) | host, app with Deploy (own app only, D64) |
 | Read host status, change the free-space floor and log bounds | host |
-| Create apps (ID and mode only, capped) or delete apps in its own set | app-set key issued with that duty (D64); everything else about creation (hostnames, superuser) stays host — the created app's external custom names are managed afterwards through the hostname operations with Deploy (D92) |
+| Create apps (ID, optional mode and version pin, capped) or delete apps in its own set | app-set key issued with that duty (D64); everything else about creation (hostnames, superuser) stays host — the created app's external custom names are managed afterwards through the hostname operations with Deploy (D92) |
 | Write ordinary variables and secrets | host, app with Deploy |
 | Read secret values | nobody (write-only) |
 | Add, remove or make primary an app's external custom hostname (D51) | host; app with Deploy on that app, external names only — never the generated name or any name in the effective app base domain (D92) |

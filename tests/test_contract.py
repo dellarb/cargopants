@@ -233,7 +233,7 @@ class ComposeNativeBootstrap(unittest.TestCase):
 
     def test_readme_quickstart_is_the_bare_path(self):
         """The README snippet is the whole file a newcomer writes: image on
-        `latest`, port on every interface, ./data, and nothing else. Plain HTTP
+        `latest`, port on loopback, ./data, and nothing else. Plain HTTP
         is the gateway default (D128); the hardening flags and COOKIE_SECURE
         live in compose.yaml and docs/install.md."""
         import re
@@ -243,7 +243,7 @@ class ComposeNativeBootstrap(unittest.TestCase):
         service = yaml.safe_load(block)["services"]["cargopants"]
         self.assertNotIn("environment", service, "D139: nothing to configure")
         self.assertEqual(service["image"], "ghcr.io/dellarb/cargopants:latest")
-        self.assertEqual(service["ports"], ["8080:8080"])
+        self.assertEqual(service["ports"], ["127.0.0.1:8080:8080"])
         self.assertEqual(service["volumes"], ["./data:/data"])
         for line in ("cap_drop", "cap_add", "security_opt", "user:", "COOKIE_SECURE"):
             self.assertNotIn(line, block)
@@ -310,6 +310,26 @@ class ChecksCatchDefects(unittest.TestCase):
 
     def test_detects_uncatalogued_error_code(self):
         self.assertTrue(cc.check_error_codes("", "returns `409 brand_new_code`"))
+
+    def test_decision_index_matches_current_and_retired_records(self):
+        doc = "## Topics\n- [Rules](#rules)\n  [D1](#d1--rule)\n## Rules\n### D1 — Rule\n"
+        self.assertEqual(cc.check_decision_index(doc), [])
+        for bad in (doc + "### D1 — Rule\n", doc.replace("[D1]", "[D2]"),
+                    doc.replace("[Rules]", "[Other]"), doc.replace("## Rules", "## Superseded"),
+                    doc.replace("[D1](#d1--rule)", "")):
+            self.assertTrue(cc.check_decision_index(bad))
+
+    def test_detects_stale_runtime_tables(self):
+        table = "| 1.2.3 | Supported |"
+        self.assertEqual(cc.check_catalogue(["1.2.3"], table, table + "\n| 1.2.2 | Withdrawn |"), [])
+        self.assertEqual(len(cc.check_catalogue(["1.2.4"], table, table)), 2)
+
+    def test_detects_broken_fragments_and_retired_grants(self):
+        with tempfile.TemporaryDirectory() as d:
+            doc = Path(d) / "example.md"
+            doc.write_text('## First run\n[read](#first-run)\n[bad](#missing)\n{"read_records":true}')
+            self.assertEqual(len(cc.check_links([doc])), 1)
+            self.assertTrue(cc.check_permission_examples([doc]))
 
     def test_detects_dangling_decision(self):
         self.assertTrue(cc.check_decision_refs(["see D999"], "### D1 — x"))

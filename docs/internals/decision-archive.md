@@ -2,7 +2,7 @@
 
 Original texts of decisions that were replaced or rewritten. **Nothing here is current.** The rules
 that apply today are in [contract decisions](contract-decisions.md), under the same IDs. This
-file explains why something once worked differently. It is not updated.
+file preserves earlier wording. Append superseded records here and leave historical entries intact.
 
 ### D3 — Bootstrap and the lockout rule
 
@@ -741,3 +741,823 @@ backup layout, app hostnames, `/api/v1`).
   keys authenticate, dashboard login works, existing apps and data are intact,
   and no archive or path changes. Repo rename, image publication and live-host
   cutover remain under explicit operator approval.
+
+### D45 — A configured management key, applied on every start
+
+- `MANAGEMENT_KEY` (32–256 printable ASCII characters without
+  whitespace; an explicitly empty, short, long or whitespace value is a
+  startup error) is a standalone host key. Every start, after the encryption
+  key is resolved, the platform makes exactly one non-expiring `host` key row
+  named `management` (visible in `GET /keys` like any other name) carry that
+  value's SHA-256. The value is never stored, logged or returned.
+- The row is owned by the variable, not seeded once: a changed value replaces
+  only that row's `token_hash` (same row id, same name), clears any revocation
+  or expiry state on it, and deletes the sessions minted from the old value
+  (D10). Independently issued host keys, app keys, their sessions, app
+  permissions, encryption state and stored data are not touched, and the
+  configured key grants nothing but the ordinary `host` scope. Setting a
+  different management key is not an encryption-key rotation.
+- The same value is idempotent: nothing is written. The row is **not revocable
+  through the API**: `DELETE /keys/{key_id}` on it is refused with `409
+  supplied_key`, because the variable would re-apply it on the next start and
+  a revoke would only appear to work until then. `GET /keys` marks the row with
+  `supplied: true` (the only row that is) and the dashboard renders that as a
+  read-only "Docker supplied" pill instead of a Revoke button, so the key
+  cannot be revoked by accident. To stop using it, change or remove the
+  variable and restart. Removing the variable releases the row: it stays as an
+  ordinary host key (`supplied: false`, revocable, still counting toward D3's
+  rule), so an operator is never locked out silently.
+- A value that is already the token of another key is a startup error naming
+  that key id and display name (never the value); nothing is changed, so a
+  token can never silently become two keys, and an API-issued key is never
+  repurposed as the configured one.
+- Applying the management key ends `503 not_bootstrapped`, because a live host key exists.
+- No new endpoint and no new CLI command; `409 supplied_key` is the only new
+  error code. There is no rotation machinery, no live key access and no
+  recovery endpoint: the operator-held credentials are the recovery path (see
+  [credentials.md](../reference/credentials.md)).
+
+*Rationale:* Compose already manages the environment on every start, so a
+credential that is re-applied from it is the smallest mechanism that makes
+the operator's own env file authoritative without a one-time secret or offline
+tool. Touching only the row the variable owns keeps independently issued keys
+(and everything else) out of scope, and refusing collisions and unsafe values
+keeps a typo from silently widening or breaking access.
+
+### D60 — One credential for an explicit set of apps, each with its own permissions
+
+- **Choice: a third key scope, `apps`, that names apps explicitly.** `POST
+  /api/v1/keys` with `{"scope":{"type":"apps","apps":[{"app":"a",
+  "permissions":{"deploy":true}},{"app":"b","permissions":{"read_records":true}}]}}`
+  issues **one** token for several apps, where each app carries its own
+  subset of the app permissions (D42, D85: `upload_releases`, `deploy`,
+  `read_records`, `edit_records`, `manage_users`, `administer_app`). Nothing
+  new is invented: there is no role engine, no permission outside that set,
+  no wildcard, no group and no rule that includes apps created later. An app
+  that is not listed has no authority at all, and an entry with an empty
+  permissions object is a deliberate "none on this app" (addressed, denied).
+- **Identity, not names.** The set stores the app IDs that the contract and
+  every route already use. Hostnames, domains and display names are never
+  consulted, so a renamed route cannot change what a key reaches.
+- **Authority is per addressed app, never a union.** On a route with an app
+  ID, the key is checked against **that app's own entry only**: an app outside
+  the set answers `404 app_not_found` exactly as a single-app key addressing
+  another app does (no inventory disclosure), and an app in the set without
+  the route's permission answers `403 forbidden_scope`. Permission bits from
+  different entries are never OR-ed or maximised. Routes that need an app
+  duty but address no app are refused for this scope.
+- **Scopes, not a broader host key.** The new key reaches the same app routes
+  a single-app key reaches (releases, activation, ordinary variables, status,
+  logs, and the delegated PocketBase record/user/settings routes with the
+  matching permission) and nothing more. `GET /api/v1/apps` lists only the
+  apps in the set; `/api/v1/info` reports the same set. Host-only routes —
+  app creation and deletion, hostnames, export/import,
+  backups and restores, host settings and notifications, and key issuance or
+  revocation — stay `403 forbidden_scope`. (Restart, start and stop are not host-only:
+  an app key with Deploy on the app may use them, D64.) A session cannot be minted from it.
+- **Issuance and revocation stay host-only, existing keys unchanged.** Only a
+  host key creates, lists or revokes keys (D4), and the existing `DELETE
+  /api/v1/keys/{key_id}` is the one revocation path. Host keys, the
+  bootstrap/management keys (D3, D45), and single-app keys keep their exact
+  stored form and behaviour; their tokens, hashes, expiry and revalidation
+  boundaries are untouched. The contract change is additive (`scope.type:
+  apps`), so a pre-D60 client sees nothing different.
+- **Fail closed on absence, expiry, revocation and deletion.** Deleting an app
+  removes its entry from every set in the same transaction (the row references
+  the app with `ON DELETE CASCADE`), so a later app that reuses the same ID is
+  a new identity and inherits nothing: the credential answers `404` for it.
+  A key whose apps are all gone keeps no authority. The existing revalidation
+  boundaries (variables patch, release upload/delete, activation, delegated
+  calls) now ask for *this app's* entry inside the transaction, so a key
+  revoked or narrowed meanwhile cannot finish an operation it started.
+- **Upgrade is lossless.** Migration 10 rebuilds the `keys` table only to
+  widen its scope `CHECK` (SQLite has no `ALTER` for that) under the
+  documented foreign-key-off rebuild procedure, verifies every remaining
+  foreign key before re-enabling them, and copies every row unchanged; the
+  explicit sets live in their own `key_app_scopes` table. A database from any
+  earlier build therefore keeps all host and single-app keys, and needs no
+  data fix-up.
+- **Dashboard.** The existing keys page gains a third scope option: choose
+  each app with a checkbox and choose that app's permissions beside it; the
+  list shows the set and its per-app bits, and revocation stays the existing
+  control.
+
+### D61 — Discovery reports a single-app key's effective permissions
+
+- **Choice: `GET /api/v1/info` adds `caller.effective_permissions` for a
+  single-app key.** It is the switches the key really holds (D42, D69, D85). A key
+  issued without `permissions` (the Deploy bundle) reports `deploy: true`,
+  `upload_releases: true` and `read_records`, `edit_records`,
+  `manage_users` and `administer_app` all `false`; a key issued with an
+  explicit object reports that object. Before this, such a key's `scope` omitted
+  `permissions`, so the only way to learn whether `/pocketbase/*` would work
+  was to try it and read a `403 forbidden_scope`.
+- **`scope` is unchanged.** It still echoes the issuance request exactly, and
+  `GET /api/v1/keys` and the create response keep their shape (an omitted
+  `permissions` stays omitted), so existing clients and the "omitted keeps the
+  legacy bundle" rule are untouched. The new field is additive and read-only.
+- **No new power, no new leak.** It is derived from the caller's own stored
+  bits and is returned only to that caller. Host keys hold every duty and
+  app-set keys (D60) already list each app's switches in `scope.apps`, so
+  neither carries the field.
+- **The Deploy bundle is defined in one place:** `deploy` and `upload_releases` on,
+  everything else off (D85). The agent guide and the `AppKeyPermissions` schema say so.
+
+### D85 — Upload Releases is its own app permission (amends D60, D61, D64, D69)
+
+- **Separation.** `upload_releases` (bit 64) uploads an immutable release bundle and nothing
+  else. `deploy` alone activates (promotes), replaces or deletes a release and keeps its
+  lifecycle, variable and log duties. Upload inspects and extracts an archive; nothing in it
+  runs until a Deploy holder activates it, so an Upload-only key cannot execute code, hooks or
+  migrations, and a staged upload leaves the running app untouched. Re-uploading an existing
+  version stays idempotent (D20); it never rewrites a release.
+- **Reads.** `GET /apps/{id}`, `/releases` and `/active` open to either `deploy` or
+  `upload_releases` (`x-app-permission-also`); no other route does. Variables, logs, backups
+  and records need their own switches.
+- **Administer** (D69) expands to all six. **Delegated creation** (D64) and a key issued with
+  no `permissions` hold the Deploy bundle: `deploy` and `upload_releases`.
+- **Staged.** `releases.activated_at` records the first successful activation (written with
+  the activation outcome, so a failed attempt that reverted does not stamp it). `Release.staged`
+  is `!active && activated_at IS NULL`. Promote is the same `PUT /active` as Activate, with the
+  same pre-activation backup, health check and rollback; the label differs only in the
+  dashboard.
+- **Migration 19.** Both permission columns are rebuilt to allow bit 64 and every key or scope
+  entry that held `deploy` gains `upload_releases`, so no existing key changes behaviour. Every
+  existing release counts as activated.
+- **Names.** The dashboard and human-readable docs say DB Read, DB Edit and Administer App;
+  the API identifiers `read_records`, `edit_records` and `administer_app` are unchanged.
+- **In-flight rechecks.** The route check is not the last word: the publication transaction of
+  an upload rechecks the key holds Upload Releases, and activation and release deletion recheck
+  Deploy under the operation lock, each from the addressed app's own entry with Administer
+  expanded (`db::check_key_app_permission`). A key downgraded after the request was accepted
+  gets `403 forbidden_scope`; a key that lost the app's scope or was revoked keeps its existing
+  answers. No API or permission-model change.
+
+### D69 — Administer this app is the full app grant, with native superuser management
+
+**Choice.** `administer_app`, the fifth per-app switch (D42), now means *everything
+on this one app*: Deploy, Read, Edit and Users, the app settings and custom accounts
+(D42, D46), and management of the app's native PocketBase superusers. It stays an
+explicit, per-app, host-issued switch; nothing implies it, and it grants nothing on
+any other app. It does **not** grant host access, key management, app creation or
+deletion (D64 duties remain separate), hostnames, import or export.
+
+- **Same name, new meaning, no carry-over.** There is no second field. Because the
+  old bit was narrower, the migration (schema 12) clears it from every stored key and
+  scope entry and leaves every other switch untouched. A key that held it keeps its
+  other grants and loses app-settings and account access until a host edits or
+  re-issues it (D67); nothing is upgraded silently. A client that still *sends*
+  `administer_app: true` now asks for the full grant, which only a host key can issue.
+- **Enforced on the effective set.** Stored bits stay as issued; the server expands
+  `administer_app` to the five ordinary switches when it decides, per addressed app,
+  never across apps. `GET /api/v1/info` reports it: `caller.effective_permissions`
+  for a single-app key (D61, now expanded) and `caller.effective_apps` for an app-set
+  key. `scope` and the key list keep the stored switches. The four ordinary switches
+  held together never imply Administer.
+- **Superusers.** Five operations under `/api/v1/apps/{id}/pocketbase/superusers`
+  (list, create, read, update, delete) manage the app's *human* native superusers
+  through the managed identity (D42): `{email, password}` on create, `email` and/or
+  `password` on update, or `{"revoke_tokens":true}` alone to rotate the native token
+  key without changing the password. Responses contain `id`, `email`, `created`,
+  `updated` and `managed`, 25 per page. No credential,
+  hash or token is ever returned or logged; the password is write-only. Creating
+  answers `201`, updating and deleting `204`.
+- **The managed identity is protected.** It appears in lists and reads but answers
+  `404 not_found` on update and delete, and no human account may be created or
+  renamed to its email (`422`). Host recovery is unchanged: `POST
+  /api/v1/apps/{id}/superusers` (host key) and the app's native CLI still work, and
+  deleting every human superuser is allowed because the managed identity remains.
+- **Audit.** Each call writes the D42 delegation event with
+  `operation: superusers.read|create|update|delete`, the status and, under
+  `superuser`, the target record ID, its email and the *names* of the fields sent.
+  Never a value, password, hash or token.
+- **Native accounts persist independently of the key.** A superuser created here is
+  an ordinary native account of the app: revoking, expiring or editing the key does
+  not remove it, and a holder can create one that outlives its key. That is the
+  accepted cost of the grant; revoke accounts through the same routes or the host.
+- **Out of scope.** One-click dashboard sign-in as a native superuser.
+- **Dashboard.** The key wizard shows one row per app (Deploy, Read, Edit, Users,
+  Full Admin) with the superuser access spelled out in Full Admin's label. There is no
+  separate include checkbox: a row is in the key's set exactly when at least one of its
+  five switches is on, so a stored grant set always grants something. Checking Full Admin
+  checks the four ordinary boxes; clearing an ordinary box clears Full Admin; checking all
+  four by hand never checks Full Admin. Checking Edit checks Read and clearing Read clears
+  Edit (interface-only; the API stores exactly what it is sent). An edit that does not
+  touch a row keeps its stored grants. Each heading carries a tooltip (its accessible name
+  too) stating what that switch reaches, so the grid needs no explanatory paragraph. The
+  rename to Full Admin is the wizard's own label; the contract keeps `administer_app`.
+
+*Supersedes D46's statement that no switch implies another, for Administer only.*
+
+### D42 — Delegated PocketBase administration
+
+Optional per-app opt-in on the management hostname. A host configures the
+policy with PUT and rotates the managed identity with POST. The policy maps
+PocketBase base collection IDs to explicitly approved scalar field names.
+The gateway checks exact collection ID, type, system status and field
+metadata on the pinned worker. Only visible text, number, bool, date, email,
+URL and scalar select fields qualify. Record IDs are read-only. Files,
+relations, JSON, views, auth collections and system collections are outside
+the record interface. Lists take only a numbered page of 25. Writes return
+204 so Edit does not imply Read. The built-in ordinary users collection
+has a separate allowlist for email, name, verified and write-only password.
+No expand, filter, arbitrary payload modifiers, multipart, collection schema
+mutation, backups, batch, realtime or arbitrary native API forwarding.
+
+An explicitly supplied app-key permissions object starts with all switches
+off. Omitting it preserves the legacy deploy-only issuance request.
+Previously issued app keys retain Deploy only. Discovery remains available
+with an empty switch set. Host and app callers use the same constrained
+backend interface. Only hosts can configure a policy, rotate the identity,
+issue/revoke keys and perform existing host operations. Revocation and
+expiry are checked at authentication and before delegated backend calls.
+
+The platform owns one random distinct managed superuser per enrolled app,
+created through the image-owned private provisioning path using the stock
+PocketBase record API. A collision fails closed. Passwords are sealed in
+the platform database. Rotation is resumable and changes only the matching
+managed account. Backend auth tokens stay request-local. D80 carries the
+managed identity and app policy with Data, without running a provisioning hook.
+
+App settings expose only display name and approved SMTP fields. SMTP
+passwords are write-only. Changing the SMTP destination or login parameters
+requires a replacement password or explicit empty password in that request.
+PocketBase encrypts its settings at rest for enrolled workers. D80 carries
+the settings and their key, including SMTP credentials. The delegated
+API exposes no email test or send route. Normal app mail follows existing
+app egress policy.
+
+Record reads and writes check caller scope and the exact configured collection
+ID before acquiring a request lease. An authorized call wakes an idle on-demand
+worker through the normal request path, holds the lease through the operation,
+and uses the normal idle timeout. Explicit Stop, disabled and undeployed apps
+stay asleep; maintenance and overlapping operations return 409. Other worker
+start failures return 503 with an actionable reason. The operation lock
+serializes calls for one app and excludes activation, restart, mode changes,
+deletion and the reconciler. The worker lock is held only to bind the request
+to the active generation. Every native step re-checks that generation and the
+caller's key, so a stalled native call never queues ordinary app traffic.
+Reads are safe to retry. If a write response is uncertain, read the record
+before retrying; the gateway never retries writes. A 503 keeps the
+`pocketbase_unavailable` code and includes a stable `details.reason` for
+explicit Stop, worker startup, managed identity, PocketBase connection,
+PocketBase rate limiting (D114) or uncertain write outcome. Host policy and rotation may stop a live worker for
+provisioning. Native errors never include PocketBase response bodies. The
+trusted-release boundary still applies to code running inside PocketBase.
+Vanilla reverse proxy and native dashboard policy are unchanged.
+
+### D70 — Every app has its own managed identity by default
+
+**Choice.** The private managed PocketBase superuser (D42) is default state, not
+delegation. Every new app, with or without a supplied human superuser and including
+scoped creation (D64), and every import without Data gets its own freshly generated
+identity, sealed in the platform database exactly like an enrolled one. Existence is
+separate from policy. D69 uses this identity with explicit host or Administer App
+authority even without collection enrollment. Other delegated routes still answer
+`403` until a host enrolls the app (D42).
+
+- **Atomic.** A new identity is provisioned before publication and its row commits in
+  the same transaction as the app row. A failure at any step discards the staged
+  directory and stores no credential.
+- **Imports.** D80 keeps the managed identity and policy with Data.
+- **Existing apps.** No backfill and no restart on upgrade. An app without an
+  identity gets one, once, on the first authorized operation that already stops its
+  worker for it: host superuser recovery, enrollment, or rotation. An existing
+  identity is never replaced. A failed native step keeps the sealed row, so a retry
+  reuses the same credentials and re-runs the native `ensure`, which is idempotent
+  (it creates the managed superuser only when it is missing and otherwise just
+  verifies the stored credential). A pending rotation is the exception: while a
+  rotation has stored its candidate password, the lazy ensure leaves the native
+  password alone so the rotation itself finishes the swap.
+
+### D46 — Account administration with a schema-defined user model
+
+Orca UAT showed that an app whose users collection requires a custom field
+(for example a required `role`) could not get its first administrator through
+Manage users, whose D42 allowlist is only email, name, verified and a
+write-only password.
+
+**What is added.** Four operations under
+`/api/v1/apps/{id}/pocketbase/accounts/{collection}` (list, create, read,
+update; no delete) for a non-system PocketBase *auth* collection of the app,
+by collection ID. They need the existing **Administer this app**
+(`administer_app`) switch, which is off by default, app-bound and issued only
+by a host (D4). Manage users keeps its D42 allowlist and does not imply
+Administer; Administer implies every other switch (D69).
+
+**Fields.** The gateway reads the collection schema from the pinned worker
+and admits `email`, `verified`, `emailVisibility`, a write-only `password`,
+and the collection's own visible, non-system scalar fields (text, number,
+bool, date, email, URL, single select). Hidden, system, file, relation, JSON,
+multi-select and credential-named fields are neither writable nor returned.
+The values of custom fields are not interpreted by the platform: stock
+PocketBase validates required fields, select values and constraints, and its
+refusal is returned as `422` without copying response text. The platform
+contains no field names of any particular application.
+
+**Unchanged limits.** The same managed per-app identity, request-local
+tokens, 25-per-page lists, 204 writes, no expand/filter/multipart/batch, app
+operation lock, key revalidation before each native call, enabled-and-running
+requirement and audit event (operations `accounts.read` / `accounts.write`;
+never bodies, passwords or tokens) as D42. `_superusers` and every other
+system collection are refused (`403 forbidden_scope`), so there is no route to
+service or superuser identities. This is not a generic proxy: the paths,
+methods and field set are fixed.
+
+*Rationale:* the existing switch for administering the app is the narrowest
+existing authority that already implies control of how the app's own accounts
+work; widening Manage users would have given every user-manager key
+schema-defined writes it was never granted.
+
+### D62 — Discovery names the bundled PocketBase and where to read about it
+
+- **Choice: `GET /api/v1/info` adds `pocketbase_reference`, next to the existing
+  `pocketbase_version`.** It carries `upstream` (the canonical
+  `https://ganigeorgiev.com/pocketbase/pocketbase`, not the archived GitHub
+  mirror), `release` (the exact tag page for the bundled version),
+  `changelog`, and `docs` with `docs_scope: "general"`. It is anonymous, like
+  the rest of discovery, and holds no operator data.
+- **Derived, not maintained.** Every value is built from the one runtime pin
+  (`POCKETBASE_VERSION`), so a version bump changes the links with it and
+  nothing can go stale. There is no docs mirror and no template system.
+- **Honest about what upstream offers.** Upstream publishes one set of
+  documentation (`https://pocketbase.io/docs/`) and no per-version docs, so
+  the docs link is labelled general: it can describe a newer release than the
+  one bundled. The version-specific references are `release` and `changelog`.
+  Upstream's site is a single-page app that answers any path with `200`, so
+  the tag URL follows upstream's own `releases` and download URL layout and is
+  not something a server-side check can prove.
+
+### D84 — Per-app PocketBase runtimes (amends D9, D59, D80)
+
+Upgrading the platform image no longer upgrades every app's PocketBase. The image bundles a
+curated catalogue and each app is pinned to one exact version of it. (D137 replaces bundling:
+the catalogue's binaries are downloaded when needed.)
+
+- **Catalogue.** `pocketbase.lock` lists every supported stock release (each line validated
+  before it is added; today 0.39.11, 0.40.6, 0.41.1, 0.42.3, 0.43.1 and 0.43.3 — D146 explains
+  the older lines and their archived download location, D147 the 0.41.1 entry) with the upstream
+  SHA-256 per architecture. The image build installs them root-owned and read-only at
+  `<libexec>/pocketbase/<version>/pocketbase`, shared by every app on that version: it
+  reuses a verified copy already under the build context's `build/<arch>/runtimes/` (which
+  `scripts/fetch-pocketbase.sh` can pre-fetch for an offline build) and downloads,
+  against the same lock, only a missing or mismatched one. The gateway compiles the same
+  lock in and resolves a binary only through `runtime::binary`: an unsupported version, a
+  missing file, a symlink or a binary writable by anyone but its root owner is refused
+  (fail closed). No runtime is downloaded, uploaded or taken from an
+  app-controlled path. A version is removed from the catalogue only when no app can need
+  it: a read-only check rejects missing pins before migrations, naming
+  the apps, and changes nothing.
+- **Pin.** `apps.pocketbase` holds the exact version. A new app gets the caller's
+  `pocketbase` (any caller that may create apps, scoped app-creating keys included) or the
+  newest supported version. The schema migration pins every existing app to 0.43.1, the one
+  version the platform bundled before pins existed; nothing is upgraded implicitly, and an
+  image upgrade keeps every pin.
+- **Every invocation.** Worker start (wake, restart, activation and its revert, restore),
+  superuser provisioning, managed-identity steps (create, ensure, rotate, import) and
+  therefore cron discovery (the worker's hook) run the app's pinned binary. Backups and
+  restores never run PocketBase outside a worker start.
+- **Releases (amends D9).** A release starts only when its manifest names the app's pin
+  (same normalisation as D9). Upload also accepts a release for a newer supported version,
+  so a runtime upgrade can be prepared; `Release.runnable` says which can start. Older or
+  unsupported versions are `422 incompatible_runtime`.
+- **Archives (amends D59, D80).** `backup.json` already recorded `pocketbase`; it is now the
+  app's pin. An archive opens only when that version is supported and its release names
+  it. Import pins the new app to it. A restore of data restores its runtime too (data and
+  runtime are one pair, and this is the only way back to an older runtime); a restore
+  without data onto a different pin is `409 incompatible_runtime`. History rows record
+  the version (`pocketbase`, null for older rows).
+- **Runtime upgrade.** `POST /apps/{id}/runtime-upgrade` is host-only (amended by D136). It requires an exact
+  newer supported version, a stored release declaring exactly it, and `confirm`. Under the
+  app's operation and `maintenance` it drains, stops the worker and takes a verified manual
+  checkpoint (runtime, release, data, variables, identity). It then restores that
+  checkpoint through the restore pipeline with the new pin and release: the live `pb_data`
+  is kept aside and the platform state saved before the newer PocketBase starts (and may
+  migrate the copy). Readiness decides. On failure, or after an interruption, the previous
+  `pb_data`, pin, release, variables and identity are put back and the app resumes on them
+  (`422 runtime_upgrade_failed`). The executable alone is never assumed to undo a
+  migration, and a database restore is never described as undoing what the attempt did
+  outside the app's data. There is no in-place downgrade (`409 runtime_not_newer`);
+  returning to an older runtime is a restore of the checkpoint with its data.
+- **Compatibility validation for a catalogue entry.** Before a version is added: native
+  administration and managed identities (provisioning, rotation, drift), admin-route
+  protection and authentication (D29, the 0.42 `Authorization` middleware), JS hooks and
+  migrations, cron discovery and sleeping workers (D36/D40), settings encryption (D80),
+  backup, restore and import, the sandbox and outbound broker (D35, D49), and review the
+  upstream release notes. Record the result in `docs/reference/pocketbase-versions/<version>.md`
+  (date, source, checksums, commands/results, architecture, pass/fail and gaps) using
+  `scripts/add-pocketbase.sh <version>`; that record is the canonical status history and is
+  updated with every catalogue change. A version with a known upstream regression is not
+  shipped. The e2e `runtimes` group runs the security regressions against every catalogue
+  version.
+
+### D146 — Older PocketBase lines in the catalogue, and where their archives live (amends D84, D137, D138)
+
+- **Catalogue.** The supported catalogue is broader than one line per minor: today
+  `0.39.11`, `0.40.6`, `0.42.3`, `0.43.1` and `0.43.3` (newest still the default for new
+  apps; existing pins untouched). Each entry is one exact upstream release, never a range,
+  and every entry has its own dated record in `docs/reference/pocketbase-versions/` with the
+  source, checksums, validation and gaps. Only the latest safe patch of a line is listed;
+  a release with a known upstream security fix pending (0.39.0–0.39.6, 0.39.7–0.39.10,
+  0.40.0–0.40.5, 0.42.0–0.42.2, 0.43.0–0.43.2) is excluded; 0.41.1 was added once its official
+  binaries and checksums could be obtained and verified (D147).
+- **Archive location.** Releases older than the current line stay on GitHub while the
+  official host serves only the newest. `pocketbase.lock` may name an `archives` URL per
+  version, tried after the mirror and the official location and held to the same pinned
+  SHA-256; the gateway and `scripts/fetch-pocketbase.sh` use the same three locations in
+  the same order. A version with no archive entry has only the two D138 locations.
+- **0.42.0 middleware.** PocketBase 0.42.0 added a global middleware that answers any
+  unrecognised `Authorization` header with its own 401. On 0.39 and 0.40 the same header
+  is ignored by PocketBase; the platform's D29 admin-route block still answers 403 and a
+  platform key still grants nothing. The security regression test accepts either answer
+  according to the pinned version.
+
+### D147 — PocketBase 0.41.1 joins the catalogue (amends D84, D146)
+
+- **Catalogue.** `0.41.1` is now a supported entry (newest stays 0.43.3; existing pins
+  unchanged): today `0.39.11`, `0.40.6`, `0.41.1`, `0.42.3`, `0.43.1` and `0.43.3`. Its lock entry
+  carries the two official linux zip SHA-256 values and no `archives` URL: GitHub has no
+  v0.41.x release, so the archive location D146 allows would 404. The official host's `url`
+  template serves it, and the mirror-first order (D138) serves it from the public mirror's
+  `v0.41.1` release.
+- **Provenance.** The official zips were downloaded from `ganigeorgiev.com` through a host
+  whose egress allows it, verified against the upstream `checksums.txt` in the release's own
+  file directory, and published unchanged to the mirror; both mirror downloads match the
+  pinned digests.
+- **Findings.** 0.41.1 carries no advisory of its own; it was built with Go 1.27.3 and
+  `golang.org/x/net` v0.62.0, so GO-2026-7051/7052 (fixed in x/net v0.64.0 and Go 1.27.5) apply
+  as they do to 0.40.6, which also shares GO-2026-6860/6866 that 0.41.1 lacks. Only 0.43.3 is
+  clean. The version record lists the details.
+- **0.41 before 0.42.0.** PocketBase 0.41 ignores an unrecognised `Authorization` header like
+  0.39/0.40 (the 0.42.0 middleware in D146 applies from 0.42), so the security regression test
+  treats 0.41.1 as a pre-0.42 runtime.
+
+### D148 — PocketBase runtime security floor and an HTTP/1-only worker transport (amends D84, D137, D138, D146, D147)
+
+- **Catalogue.** The supported catalogue is `0.41.1`, `0.42.3`, `0.43.1` and `0.43.3`
+  (`latest()` stays 0.43.3; existing pins of those four are untouched). `0.41.1` is the
+  minimum: its official zips were checksum-verified and mirrored (D147), it ran natively on
+  ARM64 and in the AMD64 e2e, and its remaining advisories are the CPU-only Go 1.27.3
+  `net/http` IDNA finding (GO-2026-7051) shared with 0.42.3 and the x/crypto `openpgp`
+  finding (GO-2026-5932, not imported) — it is not broken, so it is kept.
+- **Withdrawn for older toolchain/dependency advisories.** `0.39.11` (Go 1.26.6, x/net
+  v0.58.0) and `0.40.6` (Go 1.27.3, x/net v0.61.0) were tested and passed on 2026-12-27 but
+  are removed from `pocketbase.lock`: their prebuilt binaries carry GO-2026-6603,
+  6610–6612, 6617, 6860, 6866, 7051 and 7052 (plus x/crypto 6354/6355/5932) that a prebuilt
+  binary cannot be patched for. Their version records keep the dated test evidence and
+  state that they are withdrawn. A host with an app still pinned to a withdrawn version
+  refuses to start and names the app (D84); the operator moves it through an explicit
+  runtime upgrade first. `0.43.2` stays excluded (upstream regression fixed in 0.43.3).
+- **Downloads.** No per-version archive location: the `archives` map is removed from
+  `pocketbase.lock` with its last two users (D146), and `scripts/fetch-pocketbase.sh`
+  and the gateway fall back only from the mirror to the official site (D138), each zip
+  checked against the pinned SHA-256. A version not in the lock is refused before any
+  download is tried, and a stale copy in `build/<arch>/runtimes` is deleted by the fetch
+  script.
+- **Remaining advisories (OSV, 2026-12-27, read from each binary's embedded build info via
+  `go version -m`).** 0.41.1: Go 1.27.3, x/net v0.62.0, x/crypto v0.58.0 — GO-2026-7051
+  (Go `net/http` IDNA CPU on outbound host names), GO-2026-7052 (Go `httputil.ReverseProxy`
+  trailers, not used by PocketBase or the gateway's forward hop), GO-2026-5932 (openpgp,
+  not imported). 0.42.3: Go 1.27.4, x/net v0.62.0, x/crypto v0.59.0 — GO-2026-7051/7052
+  (CPU-only). 0.43.1: Go 1.27.5, x/net v0.63.0, x/crypto v0.60.0 — the Go 1.27.5 stdlib
+  fixes both `net/http` findings; the x/net copy is a PocketBase dependency only. 0.43.3:
+  Go 1.27.5, x/net v0.65.0, x/crypto v0.62.0 — no Go advisory. `imaging` v1.6.2 (TIFF
+  decode, not reachable through the thumbnailer) is shared by all four. The version records
+  carry the details and applicability.
+- **HTTP/1-only worker transport.** The gateway compiles no HTTP/2 (axum without its
+  default `http1`-only superset — explicitly `form,http1,json,matched-path,original-uri,
+  query,tokio,tower-log,tracing`, hyper with `server`+`http1`, reqwest 0.12 without its
+  `http2` feature) and serves both listeners with hyper's HTTP/1 connection builder
+  (`server::serve_http1`): an HTTP/2 preface gets no HTTP/2 answer (`400`) and an h2c
+  upgrade is refused as a malformed upgrade. Every forward hop to a worker is HTTP/1.1.
+  An HTTPS edge that negotiates h2 with clients (stock Caddy) speaks HTTP/2 itself and
+  forwards HTTP/1.1, keeping forwarded client addresses intact. No new architecture,
+  listener, permission or setting; legitimate X-Forwarded-* headers are handled as before
+  (D28, D43).
+- **Tests.** Unit: the catalogue floor, refused withdrawn versions, no archive location,
+  the listener's HTTP/1-only behaviour. Contract: the lock's floor is 0.41.1 and has no
+  `archives`. e2e: all four supported runtimes (web/SSE/cron surface and the security
+  regression set, 0.41.1 taking the pre-0.42 `Authorization` branch), HTTP/1-only through
+  the gateway, through stock Caddy HTTPS for h2 clients, and forwarded addresses through
+  Caddy with an h2 client. `contract/openapi.json` re-rendered.
+
+### D36 — Scheduled jobs: kept awake by default; sleep allowed by a host setting
+
+- **PocketBase owns every job.** The platform never runs, parses or
+  re-schedules app code. Whether an `on-demand` app may sleep between runs
+  is one host setting, `scheduled_jobs_may_sleep` (D21; boolean, default
+  false, `false` = kept awake), not an operator environment variable: it is
+  stored in the platform DB, changed by a host key through the host-settings
+  endpoint or the dashboard, applies live on the next reconcile without a
+  restart, and never reaches workers. It is best effort in both states, with
+  the limits below. With it off (the V1 behaviour), an `on-demand` app whose
+  active release has known registered jobs is **kept awake** instead of
+  sleeping between runs, so PocketBase can run them; its stored
+  `PLATFORM_MODE` does not change. An app with no discovered jobs
+  (`none`) sleeps normally. `always-on` runs independently and is the
+  existing mode for critical jobs; `disabled` is never started for a
+  schedule. Disable, the worker cap, eviction eligibility and the D30
+  cooldown all apply to kept-awake starts exactly as to request wakes.
+- **Discovery from the running worker.** Each start uses a platform-owned,
+  worker-readable copy of the release's `pb_hooks` (since D47 the
+  `pb_hooks/` of the stock-shaped worker root `apps/<id>/tmp/app/`)
+  plus an image-owned hook (`_platform_cron.pb.js` and its module). On the
+  first request a new worker serves — the gateway's readiness check, after
+  every `onBootstrap` handler — it writes PocketBase's own
+  `$app.cron().jobs()` list to `<worker tmp>/.platform-cron/first.json`;
+  it re-reports (`report.json`) after any request that changed the
+  registrations and every minute while awake. Activation always
+  starts a worker, so every release is discovered at activation, also for
+  dormant apps; the result is stored in `cron_schedules` and survives
+  restarts. The gateway reads these app-writable files bounded (256 KiB),
+  without following symlinks. Expressions are evaluated with PocketBase
+  the grammar (derived from v0.40.6; the 0.41-0.43.1 release notes list no `tools/cron` change) and semantics (`tools/cron`: macros, 5 fields, all
+  fields must match), in UTC (PocketBase's default; the worker's `TZ` is
+  UTC).
+- `__hooks` in the worker points at the copy. A release that already has a
+  file with the hook's name gets no discovery (`unknown`, with the reason).
+- **Excluded:** PocketBase's internal jobs (`__pb…`: logs cleanup, DB
+  optimise, MFA/OTP cleanup, auto backups) and the platform reporter never
+  wake an app; they run whenever it is awake.
+- **Wake window (setting on only).** For the next due minute *D* of any app job, the reconciler
+  targets *D − 30 s* for startup (through the ordinary wake path: capacity,
+  eviction, cooldown, maintenance all apply) and treats the app as
+  *scheduled* until *D + 20 s*. PocketBase's ticker fires at second 0 of
+  each minute and a run's marker is written as it starts. A start made from
+  the window records its due minute on the app runtime before the worker is
+  spawned, so the worker it starts is known to be a *schedule start*; that
+  record is cleared when the worker stops or exits and never survives a
+  request wake, a transient start, a restart or an activation.
+- **Completion.** The hook wraps each app job (same id and expression) so a
+  run leaves a `run-*` marker for as long as it executes; while any marker
+  exists the app is *scheduled*. A scheduled app is never idle-stopped or
+  evicted (D30).
+  A *schedule start* closes when the job is done rather than on the idle
+  timeout: with no request in flight, no marker, and its due minute's window
+  over (*D + 20 s*), the reconciler stops it at once (stop reason
+  `scheduled`), so a nightly job does not hold a worker for a full
+  `PLATFORM_IDLE_TIMEOUT`. A request that reaches the worker while it is up
+  makes it an ordinary worker (the schedule record is dropped) and the idle
+  timeout applies from that request in the usual way. Eviction never closes
+  a schedule start — it hands the slot to another app, and a worker past its
+  window may still be wanted; only the reconciler closes it, and only with
+  no request in flight.
+- **Fallback to always-on (both gate states).** While the worker has an app job that its
+  first report did not have (registered or changed from a request, another job or a
+  timer), or one whose expression cannot be evaluated, the app's status is
+  `always-on-fallback`: it is kept running and started like always-on, without
+  changing `PLATFORM_MODE`. Amended by D140: it ends when that job is removed.
+- **Status:** `resources.scheduled_jobs` (`unknown` | `none` | `scheduled` |
+  `always-on-fallback`, reason, jobs, running) and `resources.next_wake_at`.
+  The stored mode is never rewritten by discovery. With the setting off, a
+  `scheduled` on-demand app carries a reason saying it is kept awake and
+  `next_wake_at` is null (no wake is planned); `state.runtime` shows the
+  actual worker. With it on, `next_wake_at` is the planned wake.
+- **Unknown is not pinned.** `unknown` discovery (no report yet, or a
+  release whose own file blocks the reporting hook) never keeps an app
+  awake under either setting, so ordinary apps are not held awake
+  indefinitely on an absent report. Schedules that cannot be reliably
+  detected — unknown discovery, a hook-name collision, or an unobservable
+  timezone/interval change — belong in explicit per-app `always-on`.
+  Changed schedules are still detected while the app is awake (a job
+  registered or changed after startup holds the app as above).
+- **Missed runs.** A worker started inside the due minute first ticks at the
+  next minute. A late start, a failed start or an operator action that leaves
+  the worker down at the due boundary can miss a run. Failed starts in the
+  window (setting on) or for a kept-awake app (setting off) log
+  `app.cron_wake_failed` with the existing once-per-window suppression. A
+  start that succeeds after the boundary can miss the job without that
+  warning. There is no catch-up and no automatic replay; the report-only
+  D40 monitor records and reports such a due minute as late/missed without
+  changing any behaviour.
+- **Bounds:** `$app.cron().setTimezone()` / `setInterval()` are not
+  observable; such apps must be `always-on`. Jobs are discovered only by
+  starting the release: apps deployed before this phase show `unknown`
+  until their next start. A superuser "run now" of a job also leaves a
+  marker (the app stays awake while it runs).
+
+### D40 — Scheduled-wake monitor (report-only)
+
+- **What it is.** A second gateway loop (`cron_monitor_loop`, beside
+  `reconcile_loop`) that observes, for each on-demand app whose active
+  release's discovery is `scheduled`, whether the live worker was
+  startup-ready by each due minute, and records/reports the result. It is
+  observation only: it never starts, stops, retries, pins or evicts a
+  worker, and never rewrites `PLATFORM_MODE`, the discovery status or any
+  setting.
+- **Ready signal.** The launch path stamps `CronRuntime.ready` at the one
+  existing readiness completion point (PocketBase's `/api/health` answer,
+  plus the broker's positive signal when egress is on, D39), with the
+  generation, version and UTC time. The stamp is cleared whenever that
+  worker exits (crash, limit termination) or is stopped, so only the live
+  generation can satisfy a due minute. The monitor reads the stamp; it
+  adds no health polling and does not infer readiness from logs or ports.
+- **Lead time.** `lead_seconds = due − ready_at`, signed, from the stamp's
+  own time — not from the tick that noticed it.
+- **Outcomes** (per due minute, one record, latest only): `pending` until
+  the due minute or the hold is reached; `ready_before_due` when a live
+  stamp existed at or before the due minute; `late` when the first live
+  readiness came after the due minute; `missed` when no live readiness
+  existed by due + `WAKE_HOLD` (20 s, the same constant as D36). A worker
+  that died before the due minute has no stamp and therefore reports
+  `missed` (`app.cron_wake_failed` still covers the failed start itself).
+- **Execution stays separate and never claims completion.** `execution` is
+  `unobserved` | `observed_running` | `observed_marker_cleared`, derived
+  from the hook's existing run markers. `observed_marker_cleared` means the
+  wrapping hook returned or threw, never that the job succeeded; a ready
+  worker with no marker is `unobserved`, not "ran" and not "missed".
+- **Where it is exposed.** `resources.scheduled_jobs.last_wake` (`due_at`,
+  `ready_at`, `lead_seconds`, `outcome`, `execution`), null unless the
+  active release's status is `scheduled`; plus `app.cron_wake_late` /
+  `app.cron_wake_missed` (warn, once per due minute, with due, ready, lead,
+  outcome and execution in `fields`). In memory only: a gateway restart
+  starts a fresh record and never back-fills past dues.
+- **No policy change.** The default (host setting `scheduled_jobs_may_sleep`
+  off: a known schedule keeps the app awake), request wakes, explicit per-app
+  `always-on`, the worker cap, eviction eligibility, the D30 cooldown and
+  the D37 limits are unchanged — the monitor only makes a late or missed
+  due visible, including on the kept-awake path where the app is up but
+  was not ready in time. There is no catch-up and no replay; PocketBase
+  still owns execution, and an app that repeatedly misses its due minute
+  belongs in explicit `always-on`.
+
+### D14 — Failure outcomes
+
+See [state-machine.md](state-machine.md). Summary:
+
+| Situation | `active_version` | Mode | Outcome | HTTP |
+| --- | --- | --- | --- | --- |
+| Target ready | target | unchanged | `activated` | 200 |
+| Same healthy version | unchanged | unchanged | `unchanged` | 200 |
+| Target failed, previous restarted | previous | unchanged | `reverted` | 422 `activation_failed` |
+| Target failed, previous failed | previous | unchanged (D129) | `revert_failed` | 422 `activation_failed` |
+| Target failed, no previous | none (app stays `undeployed`) | unchanged | `failed` | 422 `activation_failed` |
+| Preflight rejected | unchanged | unchanged | none recorded | 404/409/422 |
+| Gateway crashed mid-activation | unchanged (previous) | unchanged | `interrupted` (recorded at next start) | — |
+
+An `activation_failed` body carries `attempted_version`, `active_version`,
+`recovery` and the full app `state`. `errors[].message` never contains a
+filesystem path of the platform's own layout (D68): the directories of absolute
+paths are dropped and the last segment kept, so a failing hook is still named. `details.data_may_have_changed` is true
+whenever the target started far enough to run migrations, because applied
+migrations are never undone.
+
+### D27 — Activation details
+
+- **Capacity:** validation always starts a worker. If the app has no running
+  worker and every slot under `max_active_workers` is taken, the `PUT` is
+  refused in preflight with `503 capacity` and nothing changes. A running
+  worker's slot is handed from the stopped worker to the new one, so a busy
+  host cannot take it mid-activation.
+- **Unchanged:** an `unchanged` answer starts nothing and does not replace
+  `last`.
+- **Which worker stays:** on success the new worker keeps running for
+  `always-on`, and for `on-demand` if a worker was running before; otherwise
+  it is stopped after validation. The same applies to a successful revert. A
+  `disabled` app is always stopped and never routed.
+- **Retrying the active version** with `unknown` or `start_failed` health,
+  or after a failed revert, has no revert target. A failure records `failed`
+  with `recovery: no_previous`, keeps the selection and sets `health` to
+  `start_failed`.
+- **Diagnostics:** each `errors[]` entry carries the stage (`start` or
+  `readiness`) and short excerpts of PocketBase's stdout and stderr (first
+  KiB and last 768 bytes of each), with installer tokens and every secret
+  value of the app replaced. `data_may_have_changed` is true whenever the
+  target process ran.
+- **Variable restart (D11):** uses the same intent record with
+  `kind: "restart"`. A finished restart does not replace `last`; only an
+  interrupted one appears there as `interrupted`. `422 restart_failed`
+  carries the persisted, redacted variables in `details.variables` (the
+  `state` field is the `AppState` schema). A client disconnect does not
+  cancel the patch or restart.
+- **Shutdown:** if the gateway is stopping during an activation, nothing is
+  persisted; the intent stays, and the next start records `interrupted`.
+
+### D74 — PocketBase's own log is readable, host-only and read-only
+
+The platform log (D31) is the worker's stdout/stderr plus lifecycle entries. It is
+*not* PocketBase's own log, which PocketBase writes to the `_logs` table of the
+app's `pb_data/auxiliary.db` (`id`, `level` INTEGER, `message`, `data` JSON,
+`created`). Request logs, hook and cron errors, and `$app.logger()` output that
+never reaches stdout live only there, so until now they were invisible to the
+operator and to an agent.
+
+- **Read-only, from the file.** PocketBase owns the table, its `logs.maxDays`
+  (default 5) and `logs.minLevel` settings and its cleanup job; the platform
+  never inserts, updates, deletes, checkpoints, vacuums or prunes it, and adds no
+  setting for it. The query opens `auxiliary.db` with `mode=ro`, so it cannot
+  write, cannot recover or checkpoint a crashed worker's WAL, and cannot hold a
+  write lock that would delay a worker. Verified on the pinned 0.43.1: read-only
+  reads during live traffic (13 170 reads, no error, no stale view) and over a
+  crashed worker's hot WAL (the rows the WAL held were returned). **D82** adds one
+  refinement: the query runs under the app's own identity rather than the gateway's,
+  because opening a WAL database creates its `-wal`/`-shm` side files, owned by
+  whoever opened it. Everything else here is unchanged.
+- **No lifecycle side effects.** A read never starts, wakes, stops or restarts a
+  worker. A dormant, disabled, stopped or crashed app's retained log is readable;
+  the platform's Clear (`DELETE /logs`) never touches `_logs`, and this endpoint
+  has no clear operation.
+- **Host only.** `x-scopes: [host]`: the payload carries request metadata (URLs,
+  remote IPs, user agents) and error details, which is broader than the platform
+  log. App keys and app-set keys are refused (`403 forbidden_scope`); the
+  dashboard is host-session-only anyway.
+- **Redacted on the way out.** Message and every string in `data` are scrubbed
+  with the same case-insensitive literal matching as D31's ingest (app secret
+  values) plus the installer/key-token redaction, and each is cut at 8 KiB
+  (`… [truncated]`). This is read-time redaction only: it matches a whole
+  secret value, not a partial, re-encoded or split one, exactly as D31 documents.
+- **Shape.** `GET /api/v1/apps/{id}/pocketbase-logs` newest first with `since`
+  (inclusive), `until` (exclusive), `level` (at least that severity), `limit`
+  (1–1000, default 200) and an opaque `cursor`. PocketBase's integer level maps
+  to the existing `debug|info|warn|error`; an unexpected value is reported as
+  unknown (`level: null`) rather than guessed. `data` is always a JSON object
+  (a non-object payload is wrapped as `{"value": …}`). The response also carries
+  a read-only `retention` hint (`max_days` from PocketBase's settings, the
+  oldest retained timestamp) so the UI can state PocketBase's own bound instead
+  of implying the platform's 20 MB / 14-day settings apply.
+- **Not counted or bounded by the platform.** These bytes stay inside
+  `pb_data` and count as PocketBase's data (D32 `storage_bytes.data`), not as
+  `storage_bytes.logs`; nothing here changes retention, storage accounting or
+  the free-space floor, and no platform log entry is written for a read.
+- **Failure.** A locked, unreadable, corrupt or too slow database gives `503 app_unavailable`
+  (narrow with `since`/`until`); a missing `auxiliary.db` or `_logs` table (an app
+  that never started) is an empty page, not an error.
+- **The file is untrusted input** (amended after the pre-release security review). The
+  worker owns `pb_data`, so everything read from it is bounded or refused before it is
+  parsed:
+  - *Paths.* `pb_data`, `auxiliary.db` and `data.db` must be real entries: a symlink,
+    a non-regular file or a hard-linked database (`nlink > 1`) is refused (`503`), as is
+    a symlinked `-wal`/`-shm` side file, and SQLite is opened with `NOFOLLOW`. This
+    keeps a worker from pointing the gateway's read at another app's database or at
+    `platform.db`. A directory swapped between the check and the open is a residual race
+    (the same one every pb_data walk has; D49), which `NOFOLLOW` closes for the database
+    file itself.
+  - *Hostile content.* The connection is `query_only`, `DEFENSIVE`, with
+    `trusted_schema` off; a row or value over 16 MiB is refused by SQLite (the page
+    fails closed, narrow the window). A `_logs` that is not an ordinary table (a view)
+    is treated as no log.
+  - *Bounded reads.* Each text field is read as a bounded raw prefix plus its byte
+    length before decoding: `message` at most 32 KiB raw (shown cut at 8 KiB), `data`
+    is parsed only when at most 64 KiB (otherwise `{"omitted": "..."}`), `id`/`created`
+    at most 64 bytes. Invalid UTF-8 is replaced, malformed or non-object JSON becomes
+    `{}`/`{"value": ...}`, an unparsable or non-ASCII `created` reports the epoch and a
+    non-integer `level` reports `null`.
+  - *Bounded response.* A page stops growing at about 1 MiB of rendered message and
+    data (at least one row is always returned) and returns a cursor for the rest.
+  - *Bounded work.* At most 4 reads run at once across all apps (`503` beyond that, no
+    queue), and a query is interrupted after 5 s (retention hints 1 s each).
+- **Redaction limits.** Redaction is applied on read to **every string value and every
+  object key** of `data` and to `message`, by case-insensitive whole-value matching of
+  the app's *current* secret values plus installer/key tokens. It cannot redact:
+  a secret that was rotated, changed or deleted after the line was written (the log
+  holds the old value, and the platform keeps no history of secret values and does not
+  store any); a secret the app transformed before logging (hashed, base64, URL- or
+  JSON-escaped beyond what decoding the stored JSON undoes, split or truncated, partly
+  quoted); a numeric or boolean JSON value that happens to equal a secret; and two
+  keys that collide after redaction keep only the first. A message cut by the raw
+  bound loses its tail before matching, so no secret fragment is shown at the cut.
+  Treat the endpoint as host-only for that reason; do not log secrets in a release.
+
+### D50 — One test runner, layered output, read-from-disk
+
+- **Choice**: `scripts/test.sh` is the required entry point for the whole
+  suite. It runs the existing wrappers (`cargo.sh`, `check.sh`, `e2e.sh`)
+  once, writes every detail to a per-run folder under `.scratch/test-logs/`, and
+  prints only a short summary. Reading the run folder replaces re-running:
+  `failures.txt` first, `--full <test-id>` for one test's log, `--last` for the
+  newest summary. No second reporter exists.
+- *Rationale*: the engines (libtest, unittest) are kept, not replaced, so the
+  coverage and the wrappers CI calls are unchanged. Because libtest prints a
+  test's line only when it finishes, per-test bracketing inside the engines is
+  unavailable; the parser brackets at binary granularity for Rust and at test
+  granularity for Python, synthesises the records, and compares the engine's
+  own totals with its count, printing `COUNT MISMATCH` and marking all counts
+  unreliable when they disagree. A bracket with no result (a dead binary, a
+  suite with no end marker) is an `ERROR`, never a silent pass, and carries the
+  engine's last frame only when that frame's file matches the bracket, so a
+  later parse error cannot be blamed on the previous test. A whole-file load
+  failure stays a standalone crash record.
+- *Cost*: a defect in the parser is a false pass, so the parser is checked
+  offline against fixtures (a clean run, a mid-run failure, runner death, count
+  drift, a killed suite) by `tests/runner/harness.sh`, which swaps only the
+  execution step for a fixture copy. The runner is not part of the suite it
+  runs: the harness is a separate gate, run when the parser changes.
+
+### D122 — One first key, one Compose file (amends D3, D45)
+
+- **First key.** `MANAGEMENT_KEY` is the only way to supply a host key from the environment.
+  `BOOTSTRAP_KEY` is gone: two variables for one job meant a save-and-delete step that the
+  other did not need. Its value is never read.
+- **Existing installs.** A key registered with it stays an ordinary host key, and the platform
+  starts with a warning while the old variable is still set. Setting `MANAGEMENT_KEY` to the
+  same value takes that key over: the same row, id and sessions, now named `management` and
+  marked `supplied`. The same applies to a `management` key released by unsetting the variable.
+  Only a live host key that no variable owns is taken over; a revoked one is refused as before,
+  so a revocation cannot be undone by accident.
+- **New installs.** `BOOTSTRAP_KEY` with no key registered and no `MANAGEMENT_KEY` refuses to
+  start and names the new variable, instead of coming up with no way to sign in.
+- **Compose.** `compose.yaml` is the only Compose file, with the limits, restart policy and
+  health check the production file had. It runs unedited from a checkout or beside an env file
+  that sets `PLATFORM_IMAGE`: Compose reads its `build:` section only when it has to build.
+- **Proxy.** `examples/Caddyfile` (a name per app) and `examples/Caddyfile.wildcard` (one wildcard
+  for all) are the supported Caddy configurations, and are what the end-to-end tests run.

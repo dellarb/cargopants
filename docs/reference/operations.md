@@ -219,7 +219,7 @@ inspected limits rather than assuming an override landed.
   the app's current secret values (see D74 for what
   that cannot catch, such as a secret rotated since the line was written):
   PocketBase owns that table and prunes it with its own `logs.maxDays` (5 days
-  by default in the bundled version), so its bound is not the platform's and
+  by default in the stock runtime), so its bound is not the platform's and
   clearing the platform log does not clear it. Those bytes live in `pb_data`
   and count as app data against the storage allowance (D74).
 

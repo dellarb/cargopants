@@ -57,49 +57,22 @@ MANAGEMENT_HOST=manage.example.com scripts/quickstart-production.sh
 | Backup of one app | Free disk space, 10 minutes to write it, 200,000 files and folders | The backup is refused; the app keeps running |
 | Archive you upload to import | 3 GiB in total, 1 GiB per file, 20,000 files and folders | `413` or `422` |
 
-**Each deploy first backs the app up**, so keep at least as much disk space free
-as your largest app uses. A deploy whose backup cannot fit is refused and the app
-keeps running. The app is down while the copy is written, about 15 seconds per
-GiB on an ordinary disk. For a very large app, turn its deploy backup off under
-**Backups** and back up the [whole host](#back-up-the-host) instead.
+Reserve free space for the largest app above the host storage floor. If a required
+backup cannot fit, the deploy is refused while the app keeps running.
+See [deploy backup policy](backups.md#local-backups-d59) for exclusions and mandatory checkpoints.
 
 ## Back up the host
 
-App backups (dashboard **Backups**, or [backups.md](backups.md)) restore one
-app. To be able to restore everything, copy the stopped data directory. Run
-this next to `compose.yaml`; apps are down until the last line finishes:
-
-```sh
-set -eu
-umask 077
-backup="$HOME/platform-$(date -u +%Y%m%dT%H%M%SZ)"
-mkdir "$backup"
-cp compose.yaml .env "$backup/"
-docker inspect --format '{{.Image}}' "$(docker compose ps -q platform)" > "$backup/image"
-docker compose stop
-sudo tar --numeric-owner -C data -cpf - . > "$backup/data.tar"
-docker compose start
-echo "$backup"
-```
-
-The copy holds every app's data and the encryption key: keep it private. Use
-your own path if `PLATFORM_DATA_PATH` is not `./data`.
+Use the [stopped backup procedure](../backup-and-upgrade.md#back-up-the-whole-host).
+Keep the image and matching encryption key available. A single app archive cannot
+recover the host database.
 
 ## Upgrade
 
-1. [Back up the host](#back-up-the-host). There is no way back without it.
-2. Read the [changelog](../../CHANGELOG.md), and replace `compose.yaml` with the
-   new version's file. The two belong together.
-3. Start the new version. From a published image, set `PLATFORM_IMAGE` in
-   `.env` first:
-
-   ```sh
-   docker compose pull
-   docker compose up -d --wait
-   ```
-
-   From a checkout: `git pull`, `docker compose build`, `docker compose up -d --wait`.
-4. Check the dashboard and open each app.
+Check the [target catalogue](pocketbase-versions/README.md) against all app pins
+before replacing the gateway. Use the [upgrade procedure](../backup-and-upgrade.md#upgrade-cargo-pants)
+for published images. From a checkout, back up first, update the checkout,
+run `docker compose build`, then `docker compose up -d --wait`.
 
 **Coming from a version before D131–D134**, also check these:
 
@@ -124,31 +97,15 @@ Sign in to the dashboard again after each gateway restart.
 The first start updates the database; the current database schema is 29. An
 older version refuses to start on it. Apps keep their PocketBase version. The
 new image must still support that version, or it stops before changing
-anything and names the apps. An image that no longer bundles PocketBase downloads
-each deployed app's version on its first start, so that start needs network access.
+anything and names the apps. Startup needs network access for any deployed runtime missing from the cache.
 
 If you set `BOOTSTRAP_KEY` before, rename it to `MANAGEMENT_KEY` and keep its
 value. A key registered with it keeps working either way.
 
 ## Roll back
 
-This returns the host to the moment of the backup. Everything written since is
-set aside in `data.failed`, not merged. `backup` is the directory from the
-[backup](#back-up-the-host):
-
-```sh
-set -eu
-backup="$HOME/platform-20260101T000000Z"
-docker compose down
-sudo mv data data.failed
-sudo install -d -m 0711 -o 10001 -g 10001 data
-sudo tar --numeric-owner -C data -xpf "$backup/data.tar"
-cp "$backup/compose.yaml" "$backup/.env" .
-docker compose up -d --wait
-```
-
-If you build your own image, point the tag back at the old one before the last
-line: `docker tag "$(cat "$backup/image")" cargopants:runtime`.
+[Restore the host backup](../backup-and-upgrade.md#restore-the-whole-host) with the
+matching image. Retain the displaced data separately. Later writes are outside the backup.
 
 ## Move an app to a newer PocketBase
 
@@ -164,12 +121,8 @@ back if it does not start. Going back later means restoring that backup.
 | 0.43.1 | Tested | Tested | To 0.43.3 | One click for most apps |
 | 0.43.3 | Tested | Tested | Newest included | One click for most apps |
 
-The table is the catalogue: 0.41.1 is the oldest version offered (D148). 0.39.11 and 0.40.6
-were tested but are withdrawn — their prebuilt binaries carry older Go toolchain and
-dependency advisories — so a host with an app still pinned to one of them refuses to start
-until that app is upgraded on the previous host; see
-[PocketBase versions](pocketbase-versions/README.md) for each record, the dated evidence
-and the remaining advisories. Test evidence for each version is in the same place.
+The [runtime lock](../../pocketbase.lock) determines support. See
+[version history](pocketbase-versions/README.md) for withdrawals and dated evidence.
 
 ### Transport: HTTP/1 only (D148)
 

@@ -26,7 +26,7 @@ Uploading files against a base release creates an independent release and leaves
 - `maintenance`: a per-app operation (activation, variable restart, explicit
   restart, backup copy) holds the lock. Persisted with an intent so a crash
   cannot leave it ambiguous. An intent whose operation ended without recording
-  its outcome is recovered within seconds, without a restart (D130).
+  its outcome is retried on each recovery pass until safe to clear (D130).
 - `deleting`: deletion started (D16). Terminal. All local backups for the app are removed and the row disappears.
 
 `health` starts `unknown` and becomes `ok`/`start_failed` after each start of
@@ -132,8 +132,8 @@ absent ── POST /imports (validate + publish) ──► undeployed (inactive 
 any (not maintenance) ── DELETE /apps/{id} ──► deleting ─► (gone)
 ```
 
-`mode` transitions are independent writes of `PLATFORM_MODE` (host only),
-allowed in `undeployed` and `deployed`, refused in `maintenance`/`deleting`
+Hosts can write `PLATFORM_MODE` directly. Deploy holders can enable and
+disable the addressed app (D79). Mode changes are allowed in `undeployed` and `deployed`, refused in `maintenance`/`deleting`
 with `409 operation_in_progress`:
 
 | From → to | Effect |
@@ -207,17 +207,19 @@ running, disabled is validated and stopped. A restore keeps the previous data
 at `.restore-old` and the previous release as the active one until the restored
 pair passes readiness. A durable rollback row holds the prior configuration,
 backup settings, variables and managed identity until the intent clears.
-Then cleanup can discard both rollback copies. Before that point, a failure or an interrupted run puts the whole pair back
-and is never reported as an activation.
+Then cleanup can discard both rollback copies. Before commit a failure or
+interruption triggers rollback. If recovery cannot inspect or restore the old
+data, the app keeps its intent and stays in maintenance (D130).
 
 ## Failure cases
 
 - **Failed activation, previous exists**: previous is started once against
   the same `pb_data`. Success → `reverted`. Migrations the target applied
   stay applied (`data_may_have_changed: true`).
-- **Failed revert**: both failures reported; `mode` becomes `disabled`;
-  `active_version` stays the previous release so re-enabling means a
-  deliberate `PUT /active` (retry or new version) and then a mode change.
+- **Failed revert** (`revert_failed`, D129) reports both failures. The previous
+  release stays selected, health becomes `start_failed` and mode stays unchanged.
+  Further automatic starts observe the cooldown. A working deploy can restore service.
+
 - **No previous release**: app stays `undeployed`, outcome `failed`, mode
   untouched (nothing runs, so nothing needs disabling).
 - **Disabled-app validation**: as above; a disabled app never receives
@@ -259,7 +261,9 @@ and is never reported as an activation.
 ## Invariants
 
 1. `maintenance` exists only while the per-app lock is held or an intent row
-   is present; startup recovery clears every intent before serving.
+   is present. Startup keeps the intent of any restore it cannot safely roll
+   back. That app stays in maintenance while the gateway serves other apps
+   and retries recovery (D130).
 2. `active_version` changes only after a readiness success, in the same
    transaction as `last_activation`.
 3. A `disabled` app never has a routed worker.
@@ -279,7 +283,7 @@ refuses account-backed features from `recorded` on.
 
 ## D42 delegated requests
 
-D69 superuser and D104 account operations use the ordinary request limits and wake path under
+Host-only superuser and D104 account operations use the ordinary request limits and wake path under
 the app operation lock. They require a deployed, enabled app and its managed
 identity, independent of collection policy or public admin access. Normal
 idle shutdown applies after the request.

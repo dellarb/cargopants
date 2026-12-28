@@ -39,8 +39,8 @@ workflow is an ordinary API client with an **app key**.
 
 Nothing below is done by the workflow.
 
-1. **A pre-created app.** Create it with a host key — the workflow cannot
-   do this (creating apps is host-only):
+1. **A pre-created app.** Use a host key or an app-set key with Create apps.
+   This example uses a host key to set up a superuser.
 
    ```sh
    export API=https://manage.example.com
@@ -54,18 +54,15 @@ Nothing below is done by the workflow.
    The app is created **undeployed**: its hostname answers `503
    app_undeployed` and no worker runs until the first successful activation.
 
-2. **A deploy-only app key, scoped to that one app.** An app key can upload
-   releases, activate them, set ordinary variables and read logs — and
-   nothing else. It cannot create apps, issue keys, change `PLATFORM_*`
-   settings, restart/start/stop, export or delete. Narrow it further with an
-   explicit permissions object: an omitted `permissions` keeps the legacy
-   Deploy bundle, while an explicit object defaults every switch off, so
-   `{"deploy": true}` is Deploy and nothing more.
+2. **An app key scoped to that one app.** This workflow stages and activates
+   releases. Grant both Upload code and Deploy & manage. Review the
+   [permission matrix](../../docs/reference/permissions.md) before sharing a key.
+   Deployed code can access the app's data.
 
    ```sh
    curl -fsS -X POST -H "Authorization: Bearer $HOST_KEY" \
      -H "Content-Type: application/json" \
-     -d '{"name":"github deploy notes","scope":{"type":"app","app":"notes","permissions":{"deploy":true}}}' \
+     -d '{"name":"github deploy notes","scope":{"type":"app","app":"notes","permissions":{"upload_releases":true,"deploy":true}}}' \
      "$API/api/v1/keys"
    ```
 
@@ -115,7 +112,7 @@ Then protect the trusted refs so only reviewed code can deploy:
 - **Tag protection** (rulesets → target tags, pattern `v*`): restrict who may
   create them, and block updates and deletion. A release tag is a permanent
   claim, so protect it even though the platform treats re-tagging a moved
-  version differently (see [code rollback vs data](#code-rollback-vs-data-restore)).
+  version differently (see [code rollback vs data](#6-code-rollback-vs-data-restore)).
 - **Environments (optional but recommended for live)**: create an environment
   named `production`, add the four secrets there instead, and add required
   reviewers. The `environment:` key is already in both templates; delete it
@@ -142,7 +139,7 @@ The runner must be able to reach the management URL over HTTPS:
 - **Self-hosted runners** are the alternative when the platform is private:
   set `runs-on` to your runner label(s). Keep the runner in the same trust
   boundary as the deploy key and do not let untrusted pull requests run on
-  it (see [untrusted input](#do-not-mix-untrusted-prs-with-deployment-secrets)).
+  it (see [untrusted input](#7-untrusted-input-and-secret-hygiene)).
 - **TLS**: use a certificate the runner trusts. Do not add `-k` /
   `--insecure`; the templates use `curl -fsS` so a broken chain fails the
   job instead of silently leaking the key to a downgraded connection.
@@ -223,10 +220,10 @@ Both templates run these, in this order, with `set -euo pipefail`.
 | Step | Request | Notes |
 | --- | --- | --- |
 | Identity check | `GET $API/api/v1/info` | Prints only `caller.scope.type` and `caller.scope.app`. Must report `app` and the configured app ID, otherwise the job stops before touching anything — a host key or a key for another app never gets used. |
-| Version check | `GET /api/v1/apps/$APP` → `pocketbase` | Compared to the ZIP's `manifest.json` `pocketbase`. A mismatch would be `422 incompatible_runtime` on upload; catching it here gives a clearer message. |
+| Version check | `GET /api/v1/apps/$APP` → `pocketbase` | Compared to the ZIP's `manifest.json` `pocketbase`. This workflow activates immediately, so it requires the current pin. |
 | Upload | `POST /api/v1/apps/$APP/releases`, `Content-Type: application/zip`, `--data-binary @release.zip` | `201` stored, `200` already present (idempotent), `409 version_conflict` different content under a used version. |
 | Upload (opt-in note) | same request plus `-H "X-Release-Notes: …"` | D58. Optional; without it the request is exactly the one above. |
-| Activate | `PUT /api/v1/apps/$APP/active`, JSON `{"version": "..."}` | Waits up to 58 s. `200` with `outcome` `activated` (done), `unchanged` (already live), `reverted` (new release failed, previous code restarted), `revert_failed` (both failed, app not serving), `failed` or `interrupted`. |
+| Activate | `PUT /api/v1/apps/$APP/active`, JSON `{"version": "..."}` | Waits up to 58 s. Success returns `200` with `activated` or `unchanged`. A failed launch returns `422 activation_failed` even if code recovery succeeds. |
 | 504 handling | `GET /api/v1/apps/$APP/active` | On `504 activation_timeout` the template polls up to 12 times, 5 s apart (≈ 60 s more), and matches `details.attempt_id` from the 504 against `intent.attempt_id` or `last.attempt_id` — never a blind retry of the PUT. |
 | Verify | `GET /api/v1/apps/$APP/active` | Must show `active_version` equal to the deployed version and `in_progress: false`, with a final `last.outcome`. Anything else fails the job. |
 | Diagnostics | `GET /api/v1/info`, `GET /api/v1/apps/$APP` | On failure only: the app's `state` (lifecycle, mode, health) and the redacted `errors[]` from the activation result. |
@@ -336,7 +333,7 @@ Read this before your first release that ships a migration.
 
 **Activation failure is handled for you.** If the new release does not come
 up healthy, the platform stops it and starts the previous release once —
-**code only**. The API reports `outcome: reverted` and
+**code only**. Successful recovery reports `outcome: reverted` and
 `data_may_have_changed: true`:
 
 - Release files are swapped back. The old code runs again.
@@ -354,29 +351,13 @@ option to roll back to it, so keep at least the previous known-good version
 stored. An app key can delete releases, so do not wire that into CI by
 accident.
 
-**Restoring data is a different operation with a different key.** A
-portable backup is taken with `POST /api/v1/apps/{id}/export` (host key,
-passphrase 16–1024 UTF-8 bytes) and restored with `POST /api/v1/imports`
-(host key) into an app; export and import are **host-only** and deliberately
-not available to a deploy key. That is the right boundary: a CI pipeline
-that can silently overwrite production data on a failed deploy is a
-foot-gun, and the platform does not offer it.
+**Recovering data requires a host.** Before shipping a migration, verify that a
+[backup](../../docs/backup-and-upgrade.md) includes the data and current release.
+Keep the host key off the runner. A host can restore the same app from that
+backup. Import creates a separate app.
 
-So, for any release that ships a migration:
-
-1. **Export before the deploy** (host key, operator-run, kept off the
-   runner), and keep the previous release version stored.
-2. **Write migrations the previous version can tolerate**, or that are safe
-   to re-run: additive changes (new tables, new optional fields) roll back
-   cleanly in code; destructive ones (dropped columns, rewritten values) do
-   not.
-3. If a destructive migration must go out, treat "roll back" as
-   **restore a backup into a fresh app**, not "activate the old version":
-   the code reverted cleanly but the data did not follow.
-4. Two-step changes are your friend: (a) deploy code that writes both the
-   old and new shape and ships the additive migration; (b) in a later
-   deploy, stop writing the old shape and drop it once the previous release
-   is no longer a rollback candidate.
+Prefer additive migrations compatible with the previous release. Retire the old
+schema only after that release has left the rollback window.
 
 ---
 
@@ -445,7 +426,7 @@ runs them, so this repository's CI is unaffected by them.
   | `GET /api/v1/apps/{id}` | `getApp` | none; `pocketbase`, `state` |
   | `GET /api/v1/apps/{id}/logs?limit=50` | `getLogs` | none; `entries` |
 
-  All six accept an app key with Deploy, on its own app only (any other app
+  All six accept an app key with Upload code and Deploy, on its own app only (any other app
   is `404 app_not_found`; host-only routes are `403 forbidden_scope`).
   Upload answers `201`/`200`/`409`/`413`/`422`/`503`; activation answers `200`
   with `outcome`, `409 operation_in_progress`, `422 activation_failed`, `503
