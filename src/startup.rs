@@ -200,7 +200,7 @@ pub async fn build(
     // management host, and copy any primary that is missing from the routing table. A
     // derived name another app already owns is skipped (first saved wins), never taken.
     for skipped in db
-        .with(|c| db::reconcile_generated(c, &cfg.management_host))
+        .with(|c| db::reconcile_generated(c, &cfg.management_host, cfg.base_domain.as_deref()))
         .context("reconciling generated hostnames")?
     {
         eprintln!(

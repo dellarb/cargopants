@@ -1,5 +1,5 @@
 # HTTPS in front of the platform with stock Caddy, on the same host.
-#   MANAGEMENT_HOST=manage.example.com APP_HOSTS="notes.example.com, blog.example.com" \
+#   MANAGEMENT_HOST=cargopants.example.com APP_HOSTS="notes.example.com, blog.example.com" \
 #     caddy run --config examples/Caddyfile
 # Caddy gets and renews a certificate for every name, so each must already resolve to this host.
 # tests/e2e/test_hostnames.py runs this file.

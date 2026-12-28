@@ -26,6 +26,11 @@ pub const ADMIN_GRANT_COOKIE_INSECURE: &str = "cargopants_admin_grant";
 /// D105: gateway-only path on an app hostname where a live D76 grant
 /// is exchanged, once, for a normal refreshable native superuser session in the stock UI.
 pub const ADMIN_HANDOFF_PATH: &str = "/_/handoff/start";
+/// D151: the dashboard's name under `BASE_DOMAIN` when `MANAGEMENT_HOST` is unset.
+pub const DEFAULT_MANAGEMENT_LABEL: &str = "cargopants";
+/// D139/D151: with neither address set, the platform answers on the machine it runs on.
+pub const DEFAULT_MANAGEMENT_HOST: &str = concat!("cargopants", ".localhost");
+pub const DEFAULT_APP_BASE: &str = "localhost";
 pub const SKILL_NAME: &str = "pocketbase-hosting";
 
 // Names fixed by the spec (not product-derived).
@@ -109,6 +114,14 @@ mod tests {
     #[test]
     fn launcher_name_derives_from_process_title() {
         assert_eq!(LAUNCHER_NAME, format!("{PROCESS_TITLE}-launcher"));
+    }
+
+    #[test]
+    fn default_host_is_the_label_under_the_default_base() {
+        assert_eq!(
+            DEFAULT_MANAGEMENT_HOST,
+            format!("{DEFAULT_MANAGEMENT_LABEL}.{DEFAULT_APP_BASE}")
+        );
     }
 
     #[test]

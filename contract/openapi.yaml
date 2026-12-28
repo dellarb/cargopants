@@ -262,6 +262,7 @@ paths:
         `409 hostname_conflict` with `details.conflicts` (`app`, `hostname`,
         `reason` of `owned_by_app`, `management_host`, `hostname_limit` or `invalid_hostname`,
         and `owner`); nothing is changed and every current route is kept.
+        While `BASE_DOMAIN` is set, any other `base_domain` is `409 supplied_base_domain` (D151).
         Null unsets the app base. Null `max_active_workers` unsets the worker cap (D54):
         no platform-imposed worker limit until a cap is set again.
       x-status: implemented
@@ -3227,7 +3228,7 @@ components:
       description: "`app_not_found` (also for other apps' IDs under an app key), `release_not_found`, `key_not_found`, `hostname_not_found`, `backup_not_found` (no such backup for this app), `schedule_not_found`, `not_found` (no such endpoint)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     Conflict:
-      description: "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or backup without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `operation_in_progress` (a manual backup of an app another operation holds, D80), `backup_in_progress` (Run Now while another schedule run is in progress, D83), `mail_not_configured` (D108), `managed_access_disabled` (D110: the app's managed PocketBase access is off), `runtime_not_newer` (D84: an upgrade to the same or an older runtime; there is no in-place downgrade), `incompatible_runtime` (D84: restoring an archive without its data onto a different runtime)."
+      description: "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `supplied_base_domain` (`BASE_DOMAIN` is set in the environment, D151), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or backup without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `operation_in_progress` (a manual backup of an app another operation holds, D80), `backup_in_progress` (Run Now while another schedule run is in progress, D83), `mail_not_configured` (D108), `managed_access_disabled` (D110: the app's managed PocketBase access is off), `runtime_not_newer` (D84: an upgrade to the same or an older runtime; there is no in-place downgrade), `incompatible_runtime` (D84: restoring an archive without its data onto a different runtime)."
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     TooLarge:
       description: "`payload_too_large`."
@@ -3983,7 +3984,7 @@ components:
             session_expires_at: {type: string, format: date-time, description: "Only for `via: session`: the absolute end of the session."}
     HostSettings:
       type: object
-      required: [application_defaults, base_domain, max_active_workers, storage_floor_bytes, request_body_max_bytes, log_max_bytes, log_max_age_days, scheduled_jobs_may_sleep, timezone, unknown_app_redirect_url, unknown_host_redirect_url, custom_runtimes_available, allow_custom_runtimes, management_host, management_host_defaulted]
+      required: [application_defaults, base_domain, app_base, base_domain_supplied, max_active_workers, storage_floor_bytes, request_body_max_bytes, log_max_bytes, log_max_age_days, scheduled_jobs_may_sleep, timezone, unknown_app_redirect_url, unknown_host_redirect_url, custom_runtimes_available, allow_custom_runtimes, management_host, management_host_defaulted]
       properties:
         application_defaults:
           type: object
@@ -3998,7 +3999,9 @@ components:
             exec_timeout: {type: integer, minimum: 1, maximum: 600, default: 30}
             storage_allowance: {type: string, default: unlimited, description: "Unlimited or a byte allowance."}
             memory_limit: {type: string, default: unlimited, description: "Unlimited or a byte limit."}
-        base_domain: {type: [string, "null"], description: "The optional app base (D51). When null the management hostname is the base."}
+        base_domain: {type: [string, "null"], description: "The optional app base (D51), from `BASE_DOMAIN` at each start when that is set (D151). When null see `app_base`."}
+        app_base: {type: string, readOnly: true, description: "D151: the base app names hang off now: `base_domain`, else the management hostname, or `localhost` on the local default host. Read-only."}
+        base_domain_supplied: {type: boolean, readOnly: true, description: "D151: true when `BASE_DOMAIN` is set, so `base_domain` can only be changed there. Read-only, from the process environment."}
         max_active_workers: {type: [integer, "null"], minimum: 1, maximum: 256, description: "Explicit worker cap (admission, D30). Null (the default when never configured, D54): no platform-imposed worker limit; container and host resources still constrain workers. A configured cap that is saturated can make a scheduled wake miss (no replay)."}
         storage_floor_bytes: {type: integer, minimum: 0, description: "Free bytes uploads, activation and portability operations must leave (D32); default 256 MiB, 0 disables."}
         request_body_max_bytes: {type: integer, minimum: 1048576, maximum: 1073741824, description: "Largest request body an app accepts, such as an upload (D90); default 128 MiB. Applies live. Requests whose declared or streamed body exceed it answer `413 payload_too_large`."}
@@ -4008,8 +4011,8 @@ components:
         timezone: {type: [string, "null"], description: "D144. The IANA zone (for example `Australia/Sydney`) backup schedule crons are read in and the dashboard shows times in. Null (default): the server's own zone (`TZ`, else UTC). Changing it restarts each schedule from now, so none runs early. PocketBase app cron jobs are not affected. Applies live."}
         custom_runtimes_available: {type: boolean, description: "D135: APPS_CUSTOM_RUNTIME is true and apps have their own identities. False makes the host switch read-only."}
         allow_custom_runtimes: {type: boolean, description: "D135: the effective host switch; on by default when available, false when not. An admin's off persists across restarts."}
-        management_host: {type: string, readOnly: true, description: "D150: the management hostname this start serves (D139 default `manage.localhost` when `MANAGEMENT_HOST` is unset). Read-only, from the process environment."}
-        management_host_defaulted: {type: boolean, readOnly: true, description: "D150: true when `MANAGEMENT_HOST` was unset or empty and the D139 default is in use; the dashboard then shows a red banner on every view."}
+        management_host: {type: string, readOnly: true, description: "D150: the management hostname this start serves (`MANAGEMENT_HOST`, else `cargopants.<BASE_DOMAIN>`, else the D139 default `cargopants.localhost`). Read-only, from the process environment."}
+        management_host_defaulted: {type: boolean, readOnly: true, description: "D150: true when neither `MANAGEMENT_HOST` nor `BASE_DOMAIN` was set and the D139 default is in use; the dashboard then shows a red banner on every view."}
         unknown_app_redirect_url: {type: [string, "null"], description: "D88. Where a request for a name under the app base (the effective base of D51) that no app serves is redirected: a fixed absolute http(s) URL, answered `302` with `Cache-Control: no-store`; the request path and query are not carried. Null (default): the generic `404 unknown_host`. An app being deleted counts as unrouted. Applies live."}
         unknown_host_redirect_url: {type: [string, "null"], description: "D88. The same for any other host no app serves (not under the app base, and not the management hostname). Null (default): `404 unknown_host`. Applies live."}
     HostSettingsPatch:

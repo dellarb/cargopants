@@ -8,8 +8,7 @@ Settings live in three places:
 | [**Host Settings**](#host-settings) in the dashboard | All apps: base domain, limits, email, alerts | Save. Applies straight away |
 | [An app's **App Settings**](#app-settings) | One app: sleep, network access, memory | Save on that app |
 
-Most installs only need `MANAGEMENT_HOST` and **Base domain**.
-[Choose your addresses](addresses.md) explains both.
+Most installs only need `BASE_DOMAIN`. [Choose your addresses](addresses.md) explains it.
 
 ## Server settings
 
@@ -19,7 +18,8 @@ These go in `.env`, beside `compose.yaml`.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `MANAGEMENT_HOST` | `manage.localhost` | The dashboard's address, such as `cargo.mydomain.com`. The default only opens on the machine itself |
+| `BASE_DOMAIN` | `localhost`, this machine only | Your domain, such as `mydomain.com`. Apps are at `app1.mydomain.com` and the dashboard at `cargopants.mydomain.com` |
+| `MANAGEMENT_HOST` | `cargopants.` and your base domain | A different address for the dashboard |
 | `MANAGEMENT_KEY` | Made for you, shown once in the log | Your own sign-in key, 32 to 256 characters without spaces. Changing it [replaces the old one](keys.md#change-the-management-key) |
 | `ENCRYPTION_KEY` | Made for you, in `data/platform.key` | Protects stored secrets. [Leave it alone](keys.md#the-encryption-key) unless you keep keys elsewhere |
 
@@ -64,7 +64,7 @@ To keep `.env` under another name, set `PLATFORM_ENV_FILE` in your shell to its 
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| **Base domain** | Blank: the dashboard's address | What follows an app's name in its address. [Examples](addresses.md#pick-an-option) |
+| **Base domain** | From `BASE_DOMAIN` | What follows an app's name in its address. Set it here only if [`BASE_DOMAIN` isn't set](addresses.md#if-you-dont-set-base_domain) |
 | **Timezone** | Server default | The zone for backup schedules and times in the dashboard. Doesn't affect jobs inside apps |
 | **Max apps running** | No limit | The most apps awake at once. The page suggests a number for your memory |
 | **Min host storage free** | 256 MiB | Uploads and deploys stop when the disk has less than this free |

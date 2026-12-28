@@ -22,7 +22,7 @@ when an entire decision retires. Resolve conflicting rules in the affected recor
   [D43](#d43--the-client-address-stock-pocketbase-is-given-i12), [D132](#d132--compose-trusts-the-proxy-on-its-own-host-amends-d28)
 
 - [Keys, permissions and sessions](#keys-permissions-and-sessions)
-  [D139](#d139--a-first-run-with-nothing-to-configure-amends-d3-d45-d128), [D150](#d150--the-dashboard-flags-an-unset-management-hostname-extends-d139), [D3](#d3--first-key-and-the-lockout-rule), [D45](#d45--a-configured-management-key-applied-on-every-start), [D122](#d122--migrating-the-first-key-and-compose-setup)
+  [D139](#d139--a-first-run-with-nothing-to-configure-amends-d3-d45-d128), [D150](#d150--the-dashboard-flags-an-unset-management-hostname-extends-d139), [D151](#d151--base_domain-names-everything-extends-d51-d139-d150), [D3](#d3--first-key-and-the-lockout-rule), [D45](#d45--a-configured-management-key-applied-on-every-start), [D122](#d122--migrating-the-first-key-and-compose-setup)
   [D128](#d128--plain-http-cookie-default-a-hardened-compose-sets-cookie_securetrue), [D10](#d10--dashboard-sessions-csrf-and-tls), [D4](#d4--keys-format-storage-expiry-and-management-authority), [D5](#d5--scope-enforcement)
   [D127](#d127--trusted-app-keys), [D60](#d60--one-credential-for-an-explicit-set-of-apps), [D61](#d61--discovery-reports-a-single-app-keys-effective-permissions), [D64](#d64--app-set-keys-may-be-issued-app-management-duties)
   [D85](#d85--upload-and-deploy-are-independent), [D65](#d65--one-keys-token-can-be-rotated-in-place-and-a-revoke-can-rotate), [D67](#d67--a-live-keys-settings-can-be-edited-in-place-without-a-new-token), [D63](#d63--a-dead-key-row-can-be-deleted-and-the-dashboard-keeps-stubs-out-of-the-way)
@@ -538,8 +538,8 @@ live service was touched.
 
 ### D139 — A first run with nothing to configure (amends D3, D45, D128)
 
-- **Hostname.** `MANAGEMENT_HOST` defaults to `manage.localhost`. Browsers resolve every
-  `.localhost` name to the machine they run on, so the dashboard and each `<id>.manage.localhost`
+- **Hostname.** With no address set the dashboard is `cargopants.localhost` (D151). Browsers resolve every
+  `.localhost` name to the machine they run on, so the dashboard and each `<id>.localhost`
   work with no DNS and no hosts file. A server sets its own name. `GET /api/v1/host/settings`
   reports that default in use as `management_host_defaulted` (D150).
 - **Key.** When no key was ever registered and `MANAGEMENT_KEY` is unset, the gateway registers a
@@ -571,11 +571,29 @@ live service was touched.
 and a new value takes effect at the next start. To make an unset one visible, `GET
 /api/v1/host/settings` (and the `PATCH` response) carries two read-only fields beside
 `custom_runtimes_available`: `management_host`, the hostname this start serves, and
-`management_host_defaulted`, true when the variable was unset or empty and the D139 default is
+`management_host_defaulted`, true when neither it nor `BASE_DOMAIN` (D151) was set and the D139 default is
 in use. Both come from the process configuration, not the database, and are not accepted in a
 `PATCH` (`400 bad_request`). While `management_host_defaulted` is true the signed-in dashboard
-shows a red banner on every view naming the setting and saying to restart; it is not
+shows a red banner on every view naming `BASE_DOMAIN` and saying to restart; it is not
 dismissible, because there is nothing in the UI to change it to.
+
+### D151 — BASE_DOMAIN names everything (extends D51, D139, D150)
+
+One variable is a whole address plan. `BASE_DOMAIN=example.com` puts apps at `<id>.example.com` and the
+dashboard at `cargopants.example.com`, so one wildcard covers both and nothing has to be set after
+sign-in. An app made before a base was set used to keep the wrong primary name.
+
+- **Override.** `MANAGEMENT_HOST` still names the dashboard when set. An empty value of either is unset.
+- **Precedence.** A supplied base is written to `base_domain` at each start, before names are derived, so
+  every reader sees one value. The old generated names stay as `retained` (D51). Unsetting the variable
+  leaves the stored value, which the API can then change.
+- **Read-only while supplied.** A `PATCH` with another `base_domain` is `409 supplied_base_domain`, since the
+  next start would undo it; the same value is accepted. `GET /api/v1/host/settings` adds
+  `base_domain_supplied` and `app_base`, the base in effect.
+- **Unchanged installs.** With `MANAGEMENT_HOST` alone, a stored base still applies and a missing one still
+  means the management hostname.
+- **Local default.** With neither set, apps are `<id>.localhost` beside `cargopants.localhost`. That base is
+  not stored, so setting an address later starts clean.
 
 ### D3 — First key and the lockout rule
 

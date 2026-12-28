@@ -9,7 +9,7 @@
 //! listener, wrong status, timeout) is a non-zero exit; nothing operator
 //! supplied is printed beyond which variable was unusable.
 
-use crate::{config::var_name, naming::INFO_PATH, validate};
+use crate::{config::var_name, naming::INFO_PATH};
 use std::{
     io::{Read, Write},
     net::{IpAddr, SocketAddr, TcpStream},
@@ -28,6 +28,7 @@ pub fn target(
     listen: Option<&str>,
     management_listen: Option<&str>,
     management_host: Option<&str>,
+    base_domain: Option<&str>,
 ) -> Result<(SocketAddr, String), String> {
     let raw = management_listen
         .filter(|v| !v.is_empty())
@@ -51,11 +52,7 @@ pub fn target(
     } else {
         addr
     };
-    let host = management_host
-        .filter(|v| !v.is_empty())
-        .unwrap_or(crate::config::DEFAULT_MANAGEMENT_HOST);
-    let host = validate::normalise_fqdn(host)
-        .map_err(|e| format!("{}: {e}", var_name("MANAGEMENT_HOST")))?;
+    let (host, _) = crate::config::addresses(management_host, base_domain)?;
     Ok((addr, host))
 }
 
@@ -65,6 +62,7 @@ fn target_from_env() -> Result<(SocketAddr, String), String> {
         get("LISTEN").as_deref(),
         get("MANAGEMENT_LISTEN").as_deref(),
         get("MANAGEMENT_HOST").as_deref(),
+        get("BASE_DOMAIN").as_deref(),
     )
 }
 
@@ -141,25 +139,40 @@ mod tests {
             Some("0.0.0.0:8080"),
             Some("127.0.0.1:8081"),
             Some("Manage.Example.Test."),
+            None,
         )
         .unwrap();
         assert_eq!(addr.port(), 8081);
         assert_eq!(host, "manage.example.test");
 
-        let (addr, _) = target(Some("0.0.0.0:8080"), None, Some("manage.example.test")).unwrap();
+        let (addr, _) = target(
+            Some("0.0.0.0:8080"),
+            None,
+            Some("manage.example.test"),
+            None,
+        )
+        .unwrap();
         assert_eq!(addr, "127.0.0.1:8080".parse::<SocketAddr>().unwrap());
-        let (addr, _) = target(Some("[::]:8080"), Some(""), Some("manage.example.test")).unwrap();
+        let (addr, _) = target(
+            Some("[::]:8080"),
+            Some(""),
+            Some("manage.example.test"),
+            None,
+        )
+        .unwrap();
         assert_eq!(addr.ip().to_string(), "::1");
     }
 
     #[test]
     fn target_defaults_the_management_host_and_refuses_an_unusable_one() {
         for unset in [None, Some("")] {
-            let (_, host) = target(None, None, unset).unwrap();
+            let (_, host) = target(None, None, unset, unset).unwrap();
             assert_eq!(host, crate::config::DEFAULT_MANAGEMENT_HOST);
+            let (_, host) = target(None, None, unset, Some("example.test")).unwrap();
+            assert_eq!(host, "cargopants.example.test");
         }
-        assert!(target(None, None, Some("localhost")).is_err());
-        assert!(target(Some("nope"), None, Some("manage.example.test")).is_err());
+        assert!(target(None, None, Some("localhost"), None).is_err());
+        assert!(target(Some("nope"), None, Some("manage.example.test"), None).is_err());
     }
 
     #[test]

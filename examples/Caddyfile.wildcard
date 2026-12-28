@@ -1,7 +1,7 @@
 # HTTPS for every app at once, on the same host: a new app needs no change here.
-#   MANAGEMENT_HOST=manage.example.com APP_WILDCARD="*.example.com" CLOUDFLARE_API_TOKEN=... \
+#   MANAGEMENT_HOST=cargopants.example.com APP_WILDCARD="*.example.com" CLOUDFLARE_API_TOKEN=... \
 #     caddy run --config examples/Caddyfile.wildcard --adapter caddyfile
-# Point *.example.com at this host, and set the platform's base domain to example.com.
+# Point *.example.com at this host, and set BASE_DOMAIN=example.com for the platform.
 # A wildcard certificate is proved through DNS, so this needs a Caddy that includes your DNS
 # provider's module: docs/proxy.md, "One wildcard for every app".
 # tests/e2e/test_hostnames.py runs this file with Caddy's own test certificates.

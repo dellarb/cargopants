@@ -1885,8 +1885,15 @@ pub struct NameConflict {
 }
 
 /// The base the generated names hang off: the configured app base, else the management host.
+/// On the local default host (D139, D151) apps sit beside the dashboard, not under it.
 pub fn effective_base<'a>(base: Option<&'a str>, management_host: &'a str) -> &'a str {
-    base.unwrap_or(management_host)
+    base.unwrap_or(
+        if management_host == crate::naming::DEFAULT_MANAGEMENT_HOST {
+            crate::naming::DEFAULT_APP_BASE
+        } else {
+            management_host
+        },
+    )
 }
 
 /// All names of every app, primary flag included.
@@ -2056,10 +2063,12 @@ fn apply_generated(tx: &Transaction, steps: &[GeneratedStep]) -> rusqlite::Resul
 /// Startup and upgrade reconciliation (D51). Brings every app's generated name up to
 /// date with the configured base and the management host, and makes sure every app's
 /// primary is a stored route. A derived name already owned by another app is skipped
-/// and returned, never taken; existing routes are never removed.
+/// and returned, never taken; existing routes are never removed. A `supplied_base`
+/// (`BASE_DOMAIN`, D151) is stored first, so everything else reads one value.
 pub fn reconcile_generated(
     c: &mut Connection,
     management_host: &str,
+    supplied_base: Option<&str>,
 ) -> rusqlite::Result<Vec<NameConflict>> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
@@ -2067,6 +2076,9 @@ pub fn reconcile_generated(
            SELECT hostname, id, 'custom', created_at FROM apps",
         [],
     )?;
+    if supplied_base.is_some() {
+        put_setting(&tx, "base_domain", supplied_base)?;
+    }
     let base = host_settings(&tx)?.base_domain;
     let plan = plan_generated(&tx, base.as_deref(), management_host)?;
     apply_generated(&tx, &plan.steps)?;
@@ -5509,6 +5521,33 @@ mod tests {
     }
 
     #[test]
+    fn a_supplied_base_is_stored_and_keeps_old_names_routing() {
+        let mut c = mem();
+        app(&mut c, "alpha");
+        let skipped = reconcile_generated(&mut c, "cargopants.new.test", Some("new.test")).unwrap();
+        assert!(skipped.is_empty());
+        assert_eq!(
+            names(&c, "alpha"),
+            [
+                ("alpha.example.test".into(), "retained".into(), true),
+                ("alpha.new.test".into(), "generated".into(), false),
+            ]
+        );
+        // Unsetting the variable leaves the stored base in place.
+        reconcile_generated(&mut c, "cargopants.new.test", None).unwrap();
+        assert_eq!(
+            host_settings(&c).unwrap().base_domain.as_deref(),
+            Some("new.test")
+        );
+        // With no address at all, apps sit beside the dashboard on this machine.
+        assert_eq!(
+            effective_base(None, crate::naming::DEFAULT_MANAGEMENT_HOST),
+            "localhost"
+        );
+        assert_eq!(effective_base(None, "manage.x.test"), "manage.x.test");
+    }
+
+    #[test]
     fn migration_from_the_single_hostname_schema_keeps_every_route() {
         // A database exactly as the previous version left it: schema 7, one hostname per
         // app in `apps.hostname`, the `PLATFORM_HOSTNAME` setting, a base domain.
@@ -5537,7 +5576,7 @@ mod tests {
             .unwrap();
         }
         migrate(&mut c).unwrap();
-        let skipped = reconcile_generated(&mut c, MGMT).ok().unwrap();
+        let skipped = reconcile_generated(&mut c, MGMT, None).ok().unwrap();
         // Every route that worked before still does, under the same primary.
         for (id, host) in [
             ("alpha", "alpha.example.test"),
@@ -5599,7 +5638,7 @@ mod tests {
         }
         put_setting(&tx, "base_domain", Some("example.test")).unwrap();
         tx.commit().unwrap();
-        let skipped = reconcile_generated(&mut c, MGMT).ok().unwrap();
+        let skipped = reconcile_generated(&mut c, MGMT, None).ok().unwrap();
         // Existing routes are kept; `alpha`'s name is recognised as generated; `scouts`
         // cannot take the name `beta` already held.
         assert_eq!(
@@ -5620,7 +5659,10 @@ mod tests {
             }]
         );
         // Idempotent.
-        assert_eq!(reconcile_generated(&mut c, MGMT).ok().unwrap().len(), 1);
+        assert_eq!(
+            reconcile_generated(&mut c, MGMT, None).ok().unwrap().len(),
+            1
+        );
         assert_eq!(names(&c, "beta").len(), 2);
     }
 

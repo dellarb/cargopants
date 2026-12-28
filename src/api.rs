@@ -1308,13 +1308,15 @@ async fn skill_reference(State(p): State<Arc<Platform>>) -> Response {
 
 // ---------------------------------------------------------------- host settings
 
-/// D150: the two read-only fields come from the process configuration, not the database.
+/// D150, D151: the read-only fields come from the process configuration, not the database.
 fn settings_json(s: &db::HostSettings, custom_gate: bool, cfg: &crate::config::Config) -> Value {
     json!({
         "custom_runtimes_available": custom_gate,
         "allow_custom_runtimes": custom_gate && s.allow_custom_runtimes,
         "management_host": cfg.management_host,
         "management_host_defaulted": cfg.management_host_defaulted,
+        "base_domain_supplied": cfg.base_domain.is_some(),
+        "app_base": db::effective_base(s.base_domain.as_deref(), &cfg.management_host),
         "application_defaults": {
             "egress": s.application_defaults.egress,
             "lan_egress": s.application_defaults.lan_egress,
@@ -1467,7 +1469,17 @@ async fn patch_host_settings(
                             "base_domain must be a string or null",
                         ));
                     }
-                })
+                });
+                // D151: the variable would undo any other value at the next start.
+                if p.cfg.base_domain.is_some()
+                    && patch.base_domain != Some(p.cfg.base_domain.clone())
+                {
+                    return Err(ApiError::new(
+                        StatusCode::CONFLICT,
+                        "supplied_base_domain",
+                        "BASE_DOMAIN is set in the environment; change it there and restart",
+                    ));
+                }
             }
             "max_active_workers" => {
                 // D54: null unsets the cap (no platform-imposed limit).

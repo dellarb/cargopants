@@ -21,7 +21,9 @@ pub struct Config {
     /// `None` = shared mode: the management host is served on the main listener.
     pub management_listen: Option<SocketAddr>,
     pub management_host: String,
-    /// D150: `MANAGEMENT_HOST` was unset or empty, so the D139 default is in use.
+    /// D151: `BASE_DOMAIN`. When set it is stored as the app base at each start.
+    pub base_domain: Option<String>,
+    /// D150: neither address was set, so the D139 default is in use.
     pub management_host_defaulted: bool,
     /// D122: `RETIRED_KEY_VAR` is still set.
     pub retired_key_name: bool,
@@ -46,14 +48,37 @@ pub struct Config {
 /// D122: the first-start key's old variable. Its value is never read.
 pub const RETIRED_KEY_VAR: &str = "BOOTSTRAP_KEY";
 
-/// D139: the management hostname when none is set; apps answer on `<id>.` in front of it.
-pub const DEFAULT_MANAGEMENT_HOST: &str = "manage.localhost";
+pub use crate::naming::DEFAULT_MANAGEMENT_HOST;
+
+/// D151: the management hostname and the supplied app base. `BASE_DOMAIN` alone puts the
+/// dashboard at its default label under that domain; `MANAGEMENT_HOST` overrides the name.
+/// Empty values count as unset. Shared with the healthcheck, so both ask for the same name.
+pub fn addresses(
+    management_host: Option<&str>,
+    base_domain: Option<&str>,
+) -> Result<(String, Option<String>), String> {
+    let base = base_domain
+        .filter(|v| !v.is_empty())
+        .map(|v| validate::base_domain(v).map_err(|e| format!("{}: {e}", var_name("BASE_DOMAIN"))))
+        .transpose()?;
+    let host = match (management_host.filter(|v| !v.is_empty()), &base) {
+        (Some(h), _) => validate::normalise_fqdn(h)
+            .map_err(|e| format!("{}: {e}", var_name("MANAGEMENT_HOST")))?,
+        (None, Some(b)) => {
+            validate::normalise_fqdn(&format!("{}.{b}", crate::naming::DEFAULT_MANAGEMENT_LABEL))
+                .map_err(|e| format!("{}: {e}", var_name("BASE_DOMAIN")))?
+        }
+        (None, None) => DEFAULT_MANAGEMENT_HOST.into(),
+    };
+    Ok((host, base))
+}
 
 /// The operator environment variables. docs/settings.md lists each one (scripts/check.sh checks).
 pub const OPERATOR_VARS: &[&str] = &[
     "DATA_DIR",
     "LISTEN",
     "MANAGEMENT_LISTEN",
+    "BASE_DOMAIN",
     "MANAGEMENT_HOST",
     "MANAGEMENT_KEY",
     RETIRED_KEY_VAR,
@@ -130,10 +155,10 @@ impl Config {
         // D139: browsers resolve every `.localhost` name to this machine, apps included, so
         // a trial needs no DNS and no hosts file.
         let supplied_host = get("MANAGEMENT_HOST").filter(|v| !v.is_empty());
-        let management_host_defaulted = supplied_host.is_none();
-        let management_host = supplied_host.unwrap_or_else(|| DEFAULT_MANAGEMENT_HOST.into());
-        let management_host = validate::normalise_fqdn(&management_host)
-            .map_err(|e| anyhow::anyhow!("{}: {e}", var_name("MANAGEMENT_HOST")))?;
+        let (management_host, base_domain) =
+            addresses(supplied_host.as_deref(), get("BASE_DOMAIN").as_deref())
+                .map_err(anyhow::Error::msg)?;
+        let management_host_defaulted = supplied_host.is_none() && base_domain.is_none();
         // D122: the name this key had before `MANAGEMENT_KEY` replaced it. Only its presence
         // matters: startup says what to do about it.
         let retired_key_name = get(RETIRED_KEY_VAR).is_some_and(|v| !v.is_empty());
@@ -196,6 +221,7 @@ impl Config {
             listen,
             management_listen,
             management_host,
+            base_domain,
             management_host_defaulted,
             retired_key_name,
             management_key,
@@ -385,6 +411,33 @@ mod tests {
             Config::from_pairs(&v).is_err(),
             "single label is not an FQDN"
         );
+    }
+
+    #[test]
+    fn base_domain_alone_names_the_dashboard_and_management_host_overrides_it() {
+        let of = |pairs: &[(&str, &str)]| Config::from_pairs(&env(pairs));
+        let c = of(&[("BASE_DOMAIN", "Example.Test."), ("MANAGEMENT_HOST", "")]).unwrap();
+        assert_eq!(c.management_host, "cargopants.example.test");
+        assert_eq!(c.base_domain.as_deref(), Some("example.test"));
+        assert!(!c.management_host_defaulted, "an address was chosen");
+        let c = of(&[
+            ("BASE_DOMAIN", "example.test"),
+            ("MANAGEMENT_HOST", "admin.other.test"),
+        ])
+        .unwrap();
+        assert_eq!(c.management_host, "admin.other.test");
+        assert_eq!(c.base_domain.as_deref(), Some("example.test"));
+        for unset in [vec![], env(&[("BASE_DOMAIN", "")]), base()] {
+            let c = Config::from_pairs(&unset).unwrap();
+            assert!(
+                c.base_domain.is_none(),
+                "unset leaves the stored base alone"
+            );
+        }
+        for bad in ["1.2.3.4", "*.example.test", "https://example.test"] {
+            let err = of(&[("BASE_DOMAIN", bad)]).unwrap_err().to_string();
+            assert!(err.contains("BASE_DOMAIN"), "{err}");
+        }
     }
 
     #[test]

@@ -13,8 +13,12 @@ first release is tagged.
   one-line installers, released as `cli-v0.1.0`. It is separate from server releases.
   See [the command-line guide](docs/cli.md).
 
-## V1 candidate (decisions D1–D149)
+## V1 candidate (decisions D1–D151)
 
+- **One address setting (D151).** `BASE_DOMAIN=mydomain.com` puts apps at `app1.mydomain.com` and the dashboard at
+  `cargopants.mydomain.com`, so one wildcard covers everything. `MANAGEMENT_HOST` is now optional. Installs that
+  already set it don't change. With neither set, the local address is now `cargopants.localhost` instead of
+  `manage.localhost`.
 - **Plainer docs.** Each page now covers one job, without decision numbers. New pages explain
   [which addresses your apps get](docs/addresses.md) and list [every setting](docs/settings.md).
   `docs/reference/` is gone: guides are in `docs/`, engineering detail in `docs/internals/`.

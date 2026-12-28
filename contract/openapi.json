@@ -325,7 +325,7 @@
         ],
         "operationId": "updateHostSettings",
         "summary": "Atomically update host settings (app-base moves per D51).",
-        "description": "`base_domain` (the optional app base, D51), `max_active_workers`,\nand `application_defaults` (D109) configure host behavior. The latter\nis snapshotted only when a new app is created; later edits never change\nexisting app variables or imported/restored app configuration.\n`storage_floor_bytes` (D32), `request_body_max_bytes` (D90), the log bounds `log_max_bytes` /\n`log_max_age_days` (D31), `scheduled_jobs_may_sleep` (D36) and the two\nunknown-host redirect URLs (D88) are\nimplemented; they apply to every app and take effect immediately\nwithout restarting the gateway. A new app base derives every app's generated\nhostname again, `<app-id>.<app base>`; with no base set the\nmanagement hostname is the base. The old generated names keep routing\nas `retained`. A base that would derive a name that is invalid, the\nmanagement hostname, already routed to another app, or a seventeenth\ndistinct name for the app is\n`409 hostname_conflict` with `details.conflicts` (`app`, `hostname`,\n`reason` of `owned_by_app`, `management_host`, `hostname_limit` or `invalid_hostname`,\nand `owner`); nothing is changed and every current route is kept.\nNull unsets the app base. Null `max_active_workers` unsets the worker cap (D54):\nno platform-imposed worker limit until a cap is set again.\n",
+        "description": "`base_domain` (the optional app base, D51), `max_active_workers`,\nand `application_defaults` (D109) configure host behavior. The latter\nis snapshotted only when a new app is created; later edits never change\nexisting app variables or imported/restored app configuration.\n`storage_floor_bytes` (D32), `request_body_max_bytes` (D90), the log bounds `log_max_bytes` /\n`log_max_age_days` (D31), `scheduled_jobs_may_sleep` (D36) and the two\nunknown-host redirect URLs (D88) are\nimplemented; they apply to every app and take effect immediately\nwithout restarting the gateway. A new app base derives every app's generated\nhostname again, `<app-id>.<app base>`; with no base set the\nmanagement hostname is the base. The old generated names keep routing\nas `retained`. A base that would derive a name that is invalid, the\nmanagement hostname, already routed to another app, or a seventeenth\ndistinct name for the app is\n`409 hostname_conflict` with `details.conflicts` (`app`, `hostname`,\n`reason` of `owned_by_app`, `management_host`, `hostname_limit` or `invalid_hostname`,\nand `owner`); nothing is changed and every current route is kept.\nWhile `BASE_DOMAIN` is set, any other `base_domain` is `409 supplied_base_domain` (D151).\nNull unsets the app base. Null `max_active_workers` unsets the worker cap (D54):\nno platform-imposed worker limit until a cap is set again.\n",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
@@ -5990,7 +5990,7 @@
         }
       },
       "Conflict": {
-        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or backup without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `operation_in_progress` (a manual backup of an app another operation holds, D80), `backup_in_progress` (Run Now while another schedule run is in progress, D83), `mail_not_configured` (D108), `managed_access_disabled` (D110: the app's managed PocketBase access is off), `runtime_not_newer` (D84: an upgrade to the same or an older runtime; there is no in-place downgrade), `incompatible_runtime` (D84: restoring an archive without its data onto a different runtime).",
+        "description": "`app_exists`, `hostname_taken`, `hostname_conflict`, `hostname_primary`, `hostname_generated`, `version_conflict`, `release_active`, `operation_in_progress`, `last_host_key`, `supplied_key` (the configured management key's row, D45), `supplied_base_domain` (`BASE_DOMAIN` is set in the environment, D151), `app_limit_reached` (an app-creating key already reaches its `max_apps`, D64), `key_not_revoked` (purge of a key that is neither revoked nor expired, D63; or an edit of a dead key, D67), `superuser_exists`, `app_undeployed` (restart or backup without an active release), `app_not_startable` (D53: start without an active release, or of a `disabled` app), `managed_identity_conflict`, `operation_in_progress` (a manual backup of an app another operation holds, D80), `backup_in_progress` (Run Now while another schedule run is in progress, D83), `mail_not_configured` (D108), `managed_access_disabled` (D110: the app's managed PocketBase access is off), `runtime_not_newer` (D84: an upgrade to the same or an older runtime; there is no in-place downgrade), `incompatible_runtime` (D84: restoring an archive without its data onto a different runtime).",
         "content": {
           "application/json": {
             "schema": {
@@ -7890,6 +7890,8 @@
         "required": [
           "application_defaults",
           "base_domain",
+          "app_base",
+          "base_domain_supplied",
           "max_active_workers",
           "storage_floor_bytes",
           "request_body_max_bytes",
@@ -7968,7 +7970,17 @@
               "string",
               "null"
             ],
-            "description": "The optional app base (D51). When null the management hostname is the base."
+            "description": "The optional app base (D51), from `BASE_DOMAIN` at each start when that is set (D151). When null see `app_base`."
+          },
+          "app_base": {
+            "type": "string",
+            "readOnly": true,
+            "description": "D151: the base app names hang off now: `base_domain`, else the management hostname, or `localhost` on the local default host. Read-only."
+          },
+          "base_domain_supplied": {
+            "type": "boolean",
+            "readOnly": true,
+            "description": "D151: true when `BASE_DOMAIN` is set, so `base_domain` can only be changed there. Read-only, from the process environment."
           },
           "max_active_workers": {
             "type": [
@@ -8023,12 +8035,12 @@
           "management_host": {
             "type": "string",
             "readOnly": true,
-            "description": "D150: the management hostname this start serves (D139 default `manage.localhost` when `MANAGEMENT_HOST` is unset). Read-only, from the process environment."
+            "description": "D150: the management hostname this start serves (`MANAGEMENT_HOST`, else `cargopants.<BASE_DOMAIN>`, else the D139 default `cargopants.localhost`). Read-only, from the process environment."
           },
           "management_host_defaulted": {
             "type": "boolean",
             "readOnly": true,
-            "description": "D150: true when `MANAGEMENT_HOST` was unset or empty and the D139 default is in use; the dashboard then shows a red banner on every view."
+            "description": "D150: true when neither `MANAGEMENT_HOST` nor `BASE_DOMAIN` was set and the D139 default is in use; the dashboard then shows a red banner on every view."
           },
           "unknown_app_redirect_url": {
             "type": [

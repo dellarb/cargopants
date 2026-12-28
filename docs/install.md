@@ -8,13 +8,15 @@ You need:
 
 ## 1. Choose your addresses
 
-Decide where the dashboard and your apps will live. [Choose your addresses](addresses.md) compares the
-options and lists the DNS records and certificate for each. This page uses one wildcard, `*.mydomain.com`:
+This page uses one wildcard, `*.mydomain.com`, for everything:
 
 | Address | What it's for |
 | --- | --- |
-| `cargo.mydomain.com` | The dashboard |
+| `cargopants.mydomain.com` | The dashboard |
 | `app1.mydomain.com` | An app called `app1` |
+
+Point `*.mydomain.com` at your proxy. Want something different? [Choose your addresses](addresses.md) has the
+other options.
 
 **Only for your own network?** Add the same names to your local DNS, such as Pi-hole, AdGuard Home or
 your router, with the server's private address.
@@ -26,7 +28,7 @@ mkdir -p /opt/cargopants && cd /opt/cargopants
 curl -fsSLO https://raw.githubusercontent.com/dellarb/cargopants/main/compose.yaml
 cat > .env <<EOF
 PLATFORM_IMAGE=ghcr.io/dellarb/cargopants:latest
-MANAGEMENT_HOST=cargo.mydomain.com
+BASE_DOMAIN=mydomain.com
 EOF
 chmod 600 .env
 docker compose pull
@@ -50,7 +52,7 @@ machine:
 	}
 }
 
-cargo.mydomain.com, app1.mydomain.com {
+cargopants.mydomain.com, app1.mydomain.com {
 	reverse_proxy 127.0.0.1:8080
 }
 ```
@@ -60,10 +62,8 @@ at once, and how to use Nginx Proxy Manager, Cloudflare or a proxy on another ma
 
 ## 4. Sign in
 
-1. Open `https://cargo.mydomain.com` and paste the key.
-2. Open **Host Settings**, set **Base domain** to `mydomain.com` and save. Leave it blank if you chose
-   [wildcard plus one name](addresses.md#wildcard-plus-one-name).
-3. Save the key, `.env` and `data/platform.key` in your password manager. Without `platform.key`, a
+1. Open `https://cargopants.mydomain.com` and paste the key.
+2. Save the key, `.env` and `data/platform.key` in your password manager. Without `platform.key`, a
    backup of your data won't start.
 
 Next: [deploy an app](deploy.md). To change anything else, see [settings](settings.md).

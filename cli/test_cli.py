@@ -80,7 +80,7 @@ class Workflow(unittest.TestCase):
         self.addCleanup(thread.join)
         self.addCleanup(self.server.shutdown)
         self.env = dict(HOME=tmp.name, PATH=os.environ["PATH"],
-                        CARGOPANTS_URL=f"http://manage.localhost:{self.server.server_port}",
+                        CARGOPANTS_URL=f"http://cargopants.localhost:{self.server.server_port}",
                         CARGOPANTS_KEY="test-secret")
 
     def cli(self, *args, fail=False):

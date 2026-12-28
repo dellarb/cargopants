@@ -259,7 +259,7 @@ class ComposeNativeBootstrap(unittest.TestCase):
         # with the loopback port that test_early_bootstrap_privileges_are_exact_and_narrow pins.
         self.assertEqual(platform["environment"]["TRUSTED_PROXIES"], "${TRUSTED_PROXIES-gateway}")
         install = DOCS["install.md"]
-        for needed in ("compose.yaml", "HTTPS", "reverse_proxy 127.0.0.1:8080", "MANAGEMENT_HOST="):
+        for needed in ("compose.yaml", "HTTPS", "reverse_proxy 127.0.0.1:8080", "BASE_DOMAIN="):
             self.assertIn(needed, install)
 
     def test_docs_cover_registry_and_userns_caveat(self):

@@ -45,14 +45,14 @@ From a trusted PocketBase project directory, run this to publish your local code
 cargopants deploy
 ```
 
-Enter the dashboard's address (for example, `https://cargo.mydomain.com`) and an [app key](keys.md) from **Keys**.
+Enter the dashboard's address (for example, `https://cargopants.mydomain.com`) and an [app key](keys.md) from **Keys**.
 Use **Upload code** and **Deploy & manage** for this workflow. The client selects a single eligible
 app automatically. With several eligible apps, type to filter and press Enter to choose one.
 It uploads your code as a new release and makes that version live.
 
 Each directory gets its own link. Any command can set it up on first use.
 Run `cargopants link` to change it. Use HTTPS except on loopback, where
-`http://manage.localhost:8080` works if the management port is 8080.
+`http://cargopants.localhost:8080` works if the management port is 8080.
 The key is stored in plain text under your user configuration directory in
 `cargopants/links`, in a file named by a hash of the absolute project path (mode 0600 on Unix).
 Protect this directory. Revoke unused keys in **Keys**.

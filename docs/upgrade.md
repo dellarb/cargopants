@@ -47,6 +47,8 @@ apps, changes nothing and doesn't start. Move those apps to a
 - **`PLATFORM_PIDS_LIMIT`** of 512 or less is too low now. Remove it from `.env`.
 - **App keys** that could read records or manage users lose that permission. Tick **Data access** again
   only for tools you trust.
+- **The local address** is now `cargopants.localhost`, not `manage.localhost`, if you never set one. Apps keep
+  their old addresses and gain a new one, such as `app1.localhost`.
 - **`BOOTSTRAP_KEY`** is now `MANAGEMENT_KEY`. Rename it and keep the value.
 - **Disabled apps** that an earlier failed deploy switched off stay off until you enable them.
 

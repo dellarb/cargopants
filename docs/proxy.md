@@ -28,7 +28,7 @@ Keep port 8080 itself away from the internet.
 Run the supplied [Caddyfile](../examples/Caddyfile) on the same machine:
 
 ```sh
-MANAGEMENT_HOST=cargo.mydomain.com APP_HOSTS="app1.mydomain.com, app2.mydomain.com" \
+MANAGEMENT_HOST=cargopants.mydomain.com APP_HOSTS="app1.mydomain.com, app2.mydomain.com" \
   caddy run --config examples/Caddyfile
 ```
 
@@ -53,7 +53,7 @@ needs a module for your DNS provider.
    | `app1.cargo.mydomain.com` | `*.cargo.mydomain.com` |
 
    ```sh
-   MANAGEMENT_HOST=cargo.mydomain.com APP_WILDCARD="*.mydomain.com" CLOUDFLARE_API_TOKEN=… \
+   MANAGEMENT_HOST=cargopants.mydomain.com APP_WILDCARD="*.mydomain.com" CLOUDFLARE_API_TOKEN=… \
      caddy run --config examples/Caddyfile.wildcard --adapter caddyfile
    ```
 
@@ -123,7 +123,7 @@ If nginx has other HTTPS sites, add the `if` line to those as well.
 
    | Field | Value |
    | --- | --- |
-   | Domain names | The names from the [option you chose](addresses.md#pick-an-option), such as `*.mydomain.com` |
+   | Domain names | The names from the [option you chose](addresses.md#other-options), such as `*.mydomain.com` |
    | Scheme | `http` |
    | Forward hostname | `platform` on a shared network, or the server's address |
    | Forward port | `8080` |
@@ -222,8 +222,8 @@ a different port or a private DNS name doesn't block anyone by itself.
 Check it from the server:
 
 ```sh
-curl -i -H 'Host: cargo.mydomain.com' http://127.0.0.1:8081/openapi.json   # 200
-curl -i -H 'Host: cargo.mydomain.com' http://127.0.0.1:8080/openapi.json   # 404
+curl -i -H 'Host: cargopants.mydomain.com' http://127.0.0.1:8081/openapi.json   # 200
+curl -i -H 'Host: cargopants.mydomain.com' http://127.0.0.1:8080/openapi.json   # 404
 curl -i -H 'Host: app1.mydomain.com' http://127.0.0.1:8081/                # 421
 ```
 
@@ -256,7 +256,7 @@ refuse that, because Cargo Pants only sees the second name.
 Use a running app's name. The first two should print `200`:
 
 ```sh
-mgmt=cargo.mydomain.com
+mgmt=cargopants.mydomain.com
 app=app1.mydomain.com
 curl -sS -o /dev/null -w '%{http_code}\n' "https://$mgmt/api/v1/info"
 curl -sS -o /dev/null -w '%{http_code}\n' "https://$app/api/health"

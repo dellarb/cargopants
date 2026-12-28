@@ -56,7 +56,7 @@ which is normal for a sleeping `on-demand` app, not a failed deploy.
 
 ```sh
 API=https://manage.example.com KEY=<management key>
-# Optional: an app base. Without one, apps are <id>.<management hostname>.
+# Only when BASE_DOMAIN is unset: an app base. Without one, apps are <id>.<management hostname>.
 curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"base_domain":"apps.example.com"}' "$API/api/v1/host/settings"
 # Provision an empty app with a private managed PocketBase superuser.
@@ -83,7 +83,7 @@ has no superusers after the managed identity is removed. Import it through
 the platform before serving it, so a fresh managed identity is provisioned.
 
 Hostnames (D51): the app ID is the name. Every app routes
-`<id>.<app base>` at once; the app base is `base_domain` in the host settings,
+`<id>.<app base>` at once; the app base is `base_domain` in the host settings (from `BASE_DOMAIN` when the operator set it, and then `409 supplied_base_domain` to a different value),
 or the management hostname when none is set (management `platform.example.com`
 and no app base: `notes.platform.example.com`). Add custom names with
 `"hostnames":["notes.example.org"]` at creation or
@@ -893,7 +893,8 @@ policy.
 ## Operator appendix: first start
 
 First start (operator, once): run the container with
-`MANAGEMENT_HOST` (the management hostname). The host key is generated and
+`BASE_DOMAIN` (apps are `<id>.<BASE_DOMAIN>` and the dashboard is `cargopants.<BASE_DOMAIN>`), or
+`MANAGEMENT_HOST` for another management hostname. The host key is generated and
 printed once in the container log, or set your own with
 `MANAGEMENT_KEY` (32-256 printable characters; applied on every start,
 so changing it later replaces only that one key). The platform refuses to

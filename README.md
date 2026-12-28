@@ -32,10 +32,10 @@ services:
 docker compose up -d
 ```
 
-On the same machine, open http://manage.localhost:8080, paste your `MANAGEMENT_KEY` and click **Try the sample** or **Connect an agent** and hand the prompt to your favorite coding harness with a description of your app.
+On the same machine, open http://cargopants.localhost:8080, paste your `MANAGEMENT_KEY` and click **Try the sample** or **Connect an agent** and hand the prompt to your favorite coding harness with a description of your app.
 
-Running it on a server? [Install it with your own domain and HTTPS](docs/install.md). One wildcard covers every app,
-and any app can have [its own domain](docs/addresses.md).
+Running it on a server? [Install it with HTTPS](docs/install.md) and set `BASE_DOMAIN=mydomain.com`. Apps are then at
+`app1.mydomain.com`, one wildcard covers them all, and any app can have [its own domain](docs/addresses.md).
 
 <p align="center"><img src="docs/brand/marketing/cargopants-terminal.gif" width="860" alt="Simulated time-lapse of a coding agent deploying a room booking app to Cargo Pants, followed by a confirmed booking"></p>
 

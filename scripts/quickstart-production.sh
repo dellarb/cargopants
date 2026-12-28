@@ -13,7 +13,8 @@
 # key.
 #
 # Inputs (all environment variables; no prompts):
-#   MANAGEMENT_HOST      required, e.g. manage.example.com
+#   BASE_DOMAIN          e.g. example.com: apps at <id>.example.com, dashboard at cargopants.example.com
+#   MANAGEMENT_HOST      another dashboard hostname; one of the two is required
 #   PLATFORM_DATA_PATH   default ./data
 #   PLATFORM_DATA_UID    default 10001 (host UID mapped to the container user)
 #   PLATFORM_DATA_GID    default 10001
@@ -76,7 +77,13 @@ docker info >/dev/null 2>&1 || die "Docker daemon is not reachable (is the daemo
 docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is not available ('docker compose version' failed)"
 
 # --- Management hostname (the container env var name is fixed, D116) ---
-: "${MANAGEMENT_HOST:?set MANAGEMENT_HOST to the dedicated management hostname, e.g. MANAGEMENT_HOST=manage.example.com}"
+BASE_DOMAIN=$(setting BASE_DOMAIN "")
+MANAGEMENT_HOST=$(setting MANAGEMENT_HOST "")
+[ -n "$BASE_DOMAIN$MANAGEMENT_HOST" ] || die "set BASE_DOMAIN to your domain, e.g. BASE_DOMAIN=example.com"
+addresses=()
+[ -z "$BASE_DOMAIN" ] || addresses+=("BASE_DOMAIN=$BASE_DOMAIN")
+[ -z "$MANAGEMENT_HOST" ] || addresses+=("MANAGEMENT_HOST=$MANAGEMENT_HOST")
+MANAGEMENT_HOST=${MANAGEMENT_HOST:-cargopants.$BASE_DOMAIN}
 case "$MANAGEMENT_HOST" in
   *.*) ;;
   *) die "MANAGEMENT_HOST must be a fully-qualified hostname containing a dot (got: $MANAGEMENT_HOST)" ;;
@@ -115,11 +122,11 @@ if [ ! -f "$PLATFORM_ENV_FILE" ]; then
   command -v openssl >/dev/null 2>&1 || die "openssl is needed to generate the management key (or create $PLATFORM_ENV_FILE yourself with MANAGEMENT_KEY set)"
   (umask 077
    {
-     printf 'MANAGEMENT_HOST=%s\nMANAGEMENT_KEY=%s\n' "$MANAGEMENT_HOST" "$(openssl rand -hex 32)"
+     printf '%s\n' "${addresses[@]}" "MANAGEMENT_KEY=$(openssl rand -hex 32)"
      # Kept so that a later `docker compose up -d` starts the same thing.
      [ "${#given[@]}" -eq 0 ] || printf '%s\n' "${given[@]}"
    } > "$PLATFORM_ENV_FILE")
-  note "created $PLATFORM_ENV_FILE (mode 0600) with the management hostname and a fresh management key"
+  note "created $PLATFORM_ENV_FILE (mode 0600) with ${addresses[*]} and a fresh management key"
 elif grep -q "^BOOTSTRAP_KEY=" "$PLATFORM_ENV_FILE"; then
   note "warning: $PLATFORM_ENV_FILE sets BOOTSTRAP_KEY, which is no longer read; rename it to MANAGEMENT_KEY and keep its value"
 fi

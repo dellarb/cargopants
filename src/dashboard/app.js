@@ -865,7 +865,7 @@
     loadHostBanner();
   }
 
-  /* D150: MANAGEMENT_HOST is operator environment only, so a host running on the
+  /* D150: the server's address is operator environment only, so a host running on the
      D139 default is worth a banner on every view. It comes from the settings API
      (host callers only) and is not dismissible: nothing in the UI can change it. */
   async function loadHostBanner() {
@@ -886,9 +886,9 @@
     if (!slot) return;
     while (slot.firstChild) slot.removeChild(slot.firstChild);
     if (!state.authenticated || !state.hostDefaulted) return;
-    var host = state.managementHost || "manage.localhost";
-    slot.appendChild(alertBox("error", "MANAGEMENT_HOST is not set",
-      "The dashboard is served on " + host + " and apps use that name too. Set MANAGEMENT_HOST in your container environment and restart to use your own name."));
+    var host = state.managementHost || location.hostname;
+    slot.appendChild(alertBox("error", "BASE_DOMAIN is not set",
+      "This only opens on the machine it runs on, at " + host + ". To use your own domain, set BASE_DOMAIN in your container environment and restart."));
   }
 
   /* D84: the image's PocketBase catalogue (oldest first) and the default for new apps. */
@@ -1590,7 +1590,7 @@
         managedAccess.input.checked = settings.application_defaults.managed_access;
         managedAccessKnown = true;
       }
-      if (settings.base_domain) { appBase = settings.base_domain; preview(); }
+      if (settings.app_base) { appBase = settings.app_base; preview(); }
       return settings.application_defaults;
     }).catch(function () { return null; });
     // The address the app gets, as it is typed. Without an app base it hangs off this hostname.
@@ -5291,7 +5291,8 @@
       storage_allowance: sizeInput(appDefaults.storage_allowance, "Storage allowance"),
       memory_limit: memoryInput(appDefaults.memory_limit, status && status.memory_total_bytes, "Memory limit"),
     };
-    var baseInput = textInput({ value: settings.base_domain || "", placeholder: "(management hostname)" });
+    var baseInput = textInput({ value: settings.base_domain || "", placeholder: settings.app_base });
+    baseInput.readOnly = !!settings.base_domain_supplied;
     var workersInput = textInput({ type: "number", placeholder: "Unlimited", value: settings.max_active_workers == null ? "" : String(settings.max_active_workers) });
     var floorInput = textInput({ type: "number", value: toMibString(settings.storage_floor_bytes) });
     var bodyInput = textInput({ type: "number", value: toMibString(settings.request_body_max_bytes) });
@@ -5329,7 +5330,8 @@
     var settingsTable = el("table", { class: "host-settings-table" },
       el("tr", null, el("th", null, "Variable"), el("th", null, "Value"), el("th", null, "Details")));
     settingsTable.appendChild(hostRow("Base domain", baseInput, null,
-      "The domain apps are published under; blank uses the management hostname."));
+      "What follows an app's name in its address.",
+      settings.base_domain_supplied ? "Set by BASE_DOMAIN in the container environment." : null));
     settingsTable.appendChild(hostRow("Timezone", zoneInput, null,
       "Backup schedules run, and times are shown, in this zone."));
     settingsTable.appendChild(hostRow("Max apps running", workersInput, null,
@@ -5426,7 +5428,7 @@
       try {
         var saved = await transport.request("/api/v1/host/settings", { method: "PATCH", body: patch });
         api.setTimeZone(saved.timezone);
-        toast("success", "Host settings saved. Base domain: " + (saved.base_domain || "(management hostname)") + ".");
+        toast("success", "Host settings saved. Base domain: " + saved.app_base + ".");
         renderHost();
       } catch (err) {
         alertSlot.appendChild(errorAlert(err));

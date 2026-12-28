@@ -6,20 +6,20 @@ Start with the log: `docker compose logs`.
 
 **I lost the sign-in key.** [Set a new one](keys.md#change-the-management-key) in `.env`.
 
-**`manage.localhost` doesn't open.** It only works on the machine that runs Docker. From another
+**`cargopants.localhost` doesn't open.** It only works on the machine that runs Docker. From another
 computer, use `ssh -L 8080:localhost:8080 you@server`. If your browser doesn't know `.localhost` names,
 use Chrome, Edge or Firefox, or add them to your hosts file, one for the dashboard and one per app:
 
 ```text
-127.0.0.1 manage.localhost pockets.manage.localhost
+127.0.0.1 cargopants.localhost app1.localhost
 ```
 
 **"No pocket by that name".** The request arrived, but its name matches no app and isn't
-`MANAGEMENT_HOST`. Opening the server by its IP address does this. Check the name, the
+the dashboard's address. Opening the server by its IP address does this. Check the name, the
 [base domain](addresses.md#check-it), and that your proxy keeps the original `Host` header.
 
-**"MANAGEMENT_HOST is not set".** You're on the default address, which only works on the machine itself. That's
-fine for a trial. For a server, set it in `.env` to [an address of your own](addresses.md).
+**"BASE_DOMAIN is not set".** You're on the default address, which only works on the machine itself. That's
+fine for a trial. For a server, set it in `.env` to [your own domain](addresses.md).
 
 **I sign in and land back at the sign-in page.** `COOKIE_SECURE` is `true` but the page is plain HTTP.
 Use HTTPS, or the quick start's Compose file for a trial.
@@ -44,7 +44,8 @@ again. Running apps aren't affected.
 **The first visit is slow.** Apps sleep when idle and wake on a request. Set the app's mode to **Always
 on** to keep it awake.
 
-**An app has the wrong address.** Set **Host Settings → Base domain**. See [addresses](addresses.md).
+**An app has the wrong address.** Set [`BASE_DOMAIN`](addresses.md) in `.env`. If the new address works but the
+old one still shows, choose **Make primary** beside it under **App Settings → Hostnames**.
 
 ## The container won't start
 

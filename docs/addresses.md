@@ -1,56 +1,56 @@
 # Choose your addresses
 
-The dashboard needs one address and each app needs its own. How you do that depends on whether you use a
-wildcard. A wildcard such as `*.mydomain.com` is one DNS record and one certificate that cover every name at
-that level, so a new app works straight away.
+Set your domain once and everything gets an address under it:
 
-## Pick an option
+```dotenv
+BASE_DOMAIN=mydomain.com
+```
 
-| | Dashboard | Apps | DNS and certificate | Each new app needs |
+| | Address |
+| --- | --- |
+| The dashboard | `cargopants.mydomain.com` |
+| An app called `app1` | `app1.mydomain.com` |
+
+Point one wildcard, `*.mydomain.com`, at your proxy and every new app works straight away. That is the
+recommended setup, and [the steps are below](#one-wildcard). Any app can also have
+[its own domain](#give-an-app-its-own-domain), such as `bookings.com.au`.
+
+## Other options
+
+| | Dashboard | Apps | DNS and certificate | `.env` |
 | --- | --- | --- | --- | --- |
-| [**One wildcard**](#one-wildcard) (recommended) | `cargo.mydomain.com` | `app1.mydomain.com` | `*.mydomain.com` | Nothing |
-| [**Wildcard plus one name**](#wildcard-plus-one-name) | `cargo.mydomain.com` | `app1.cargo.mydomain.com` | `*.cargo.mydomain.com` and `cargo.mydomain.com` | Nothing |
-| [**No wildcard**](#no-wildcard) | `cargo.mydomain.com` | `app1.mydomain.com` | One of each per name | Its own DNS record, certificate and proxy entry |
+| [**One wildcard**](#one-wildcard) (recommended) | `cargopants.mydomain.com` | `app1.mydomain.com` | `*.mydomain.com` | `BASE_DOMAIN=mydomain.com` |
+| [**Kept apart**](#keep-it-apart-from-the-rest-of-your-domain) | `cargopants.cargo.mydomain.com` | `app1.cargo.mydomain.com` | `*.cargo.mydomain.com` | `BASE_DOMAIN=cargo.mydomain.com` |
+| [**Wildcard plus one name**](#wildcard-plus-one-name) | `cargo.mydomain.com` | `app1.cargo.mydomain.com` | `*.cargo.mydomain.com` and `cargo.mydomain.com` | Two lines |
+| [**No wildcard**](#no-wildcard) | `cargopants.mydomain.com` | `app1.mydomain.com` | One of each per name | `BASE_DOMAIN=mydomain.com` |
 
-Whichever you pick, any app can also have [its own domain](#give-an-app-its-own-domain), such as
-`bookings.com.au`.
-
-Two settings match Cargo Pants to your choice:
-
-| Setting | Where | What it does |
-| --- | --- | --- |
-| `MANAGEMENT_HOST` | `.env` | The dashboard's address |
-| **Base domain** | Dashboard, **Host Settings** | What follows an app's name. Blank means the dashboard's address |
+To give the dashboard a different name with any of these, add `MANAGEMENT_HOST` to `.env`, for example
+`MANAGEMENT_HOST=apps-admin.mydomain.com`. If the wildcard doesn't cover it, it needs its own DNS record and
+certificate.
 
 The supplied `compose.yaml` only accepts a proxy on the same machine. If yours runs elsewhere, read the
 [proxy page](proxy.md#a-proxy-on-another-machine) before you start.
 
 ## One wildcard
 
-The dashboard and apps sit side by side, so one wildcard covers them all.
+A wildcard is one DNS record and one certificate that cover every name at that level. The dashboard and apps
+sit side by side, so one covers them all.
 
 1. **DNS:** point `*.mydomain.com` at your proxy.
 2. **Certificate:** get one for `*.mydomain.com`.
 3. **[Proxy](proxy.md):** send `*.mydomain.com` to Cargo Pants on port 8080.
-4. **`.env`:** set `MANAGEMENT_HOST=cargo.mydomain.com`, then run `docker compose up -d`.
-5. **Base domain:** sign in, open **Host Settings**, enter `mydomain.com` and save.
+4. **`.env`:** set `BASE_DOMAIN=mydomain.com`, then run `docker compose up -d`.
 
 **Already have `*.mydomain.com` pointing at your proxy, with a certificate?** Skip steps 1 and 2. Your other
 sites keep working as long as each has its own entry in the proxy.
 
 Don't give an app the same name as another of your services, such as `mail`. Cargo Pants can't see them and
-won't warn you.
+won't warn you. No app can be called `cargopants`, because the dashboard has that name.
 
 ### Keep it apart from the rest of your domain
 
-Do the same one level down:
-
-| | Value |
-| --- | --- |
-| DNS, certificate and proxy | `*.cargo.mydomain.com` |
-| `MANAGEMENT_HOST` | `manage.cargo.mydomain.com` |
-| **Base domain** | `cargo.mydomain.com` |
-| Your apps | `app1.cargo.mydomain.com` |
+Do the same one level down. Use `*.cargo.mydomain.com` for DNS, the certificate and the proxy, and set
+`BASE_DOMAIN=cargo.mydomain.com`.
 
 A certificate for `*.mydomain.com` doesn't cover these names, because a wildcard covers one level only.
 Cloudflare's free certificate has the same limit.
@@ -61,19 +61,21 @@ Apps sit under the dashboard's own address. The wildcard doesn't include that ad
 entry everywhere.
 
 1. **DNS:** point `cargo.mydomain.com` and `*.cargo.mydomain.com` at your proxy.
-2. **Certificate:** cover both names.
+2. **Certificate:** cover both names. The one-level limit applies here too.
 3. **[Proxy](proxy.md):** send both names to Cargo Pants on port 8080.
-4. **`.env`:** set `MANAGEMENT_HOST=cargo.mydomain.com`, then run `docker compose up -d`.
-5. **Base domain:** leave it blank.
+4. **`.env`:** set both addresses to the same name, then run `docker compose up -d`.
 
-The one-level limit on certificates applies here too.
+   ```dotenv
+   MANAGEMENT_HOST=cargo.mydomain.com
+   BASE_DOMAIN=cargo.mydomain.com
+   ```
 
 ## No wildcard
 
 Use this if you can't get a wildcard certificate, or only have a few apps.
 
-1. For the dashboard, add a DNS record, a certificate and a proxy entry for `cargo.mydomain.com`.
-2. Set `MANAGEMENT_HOST` and **Base domain** as for [one wildcard](#one-wildcard).
+1. Set `BASE_DOMAIN` as for [one wildcard](#one-wildcard).
+2. For the dashboard, add a DNS record, a certificate and a proxy entry for `cargopants.mydomain.com`.
 3. For **every new app**, add a DNS record, certificate and proxy entry for its name. Until you do, the app
    can't be reached.
 
@@ -105,16 +107,24 @@ Create an app called `app1`. The **New app** window shows its address as you typ
 | What you see | What to fix |
 | --- | --- |
 | The app, or "Nothing in this pocket yet" | Nothing. The address works |
-| "No pocket by that name" | The request arrived under the wrong name. Check **Base domain**, and that the proxy keeps the original `Host` header |
+| "No pocket by that name" | The request arrived under the wrong name. Check `BASE_DOMAIN`, and that the proxy keeps the original `Host` header |
 | A certificate warning | The certificate doesn't cover this name |
 | The browser can't find the site | The DNS record is missing |
 
 ## Change addresses later
 
-Set up DNS, the certificate and the proxy for the new addresses, then change **Base domain** and save.
+Set up DNS, the certificate and the proxy for the new addresses, then change `BASE_DOMAIN` in `.env` and run
+`docker compose up -d`.
 
-- Every app answers at its new address straight away.
-- Old addresses keep working until you remove them under **App Settings → Hostnames** in each app.
-- The old address stays the main one. Choose **Make primary** beside the new one to switch.
+- Every app answers at its new address straight away, and so does the dashboard unless `MANAGEMENT_HOST` is set.
+- Apps' old addresses keep working until you remove them under **App Settings → Hostnames** in each app. The
+  dashboard's old address stops working.
+- An app's old address stays its main one. Choose **Make primary** beside the new one to switch.
 - Links and sign-in settings inside your app don't change. Update PocketBase's Application URL and any
   OAuth redirect addresses yourself.
+
+### If you don't set `BASE_DOMAIN`
+
+You can set **Base domain** in **Host Settings** instead. If that is blank too, apps go under the dashboard's
+address, as in [wildcard plus one name](#wildcard-plus-one-name). When `BASE_DOMAIN` is set it wins, and the
+dashboard shows the value without letting you change it.
