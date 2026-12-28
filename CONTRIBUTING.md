@@ -36,7 +36,7 @@ git tag -a v0.1.0-rc.1 -m "v0.1.0-rc.1" <sha-on-main>
 git push origin v0.1.0-rc.1
 ```
 
-Pushing the tag runs `.github/workflows/release.yml`: it validates the tag, runs `scripts/check.sh`, builds the `runtime` image for `linux/amd64` and `linux/arm64`, pushes it to GHCR as `ghcr.io/<owner>/<repo>:<tag>` (with SBOM and provenance), and creates a GitHub release (marked prerelease for a tag with a suffix). To rehearse without pushing, run the workflow manually with a `tag` input; it builds the image and stops there. Each release is published as its exact tag, and a stable release also moves `latest` (a pre-release never does); no `major.minor` tag is created.
+Pushing the tag runs `.github/workflows/release.yml`: it validates the tag, runs `scripts/check.sh`, builds the `runtime` image for `linux/amd64` and `linux/arm64`, pushes it to GHCR as `ghcr.io/<owner>/<repo>:<tag>` (with SBOM and provenance), and creates a GitHub release (marked prerelease for a tag with a suffix). To rehearse without pushing, run the workflow manually with a `tag` input; it builds the image and stops there. Each release is published as its exact tag; a stable release moves `latest`, and before the first stable release a pre-release also publishes `latest` so the quick start works (after a stable release exists, a pre-release never moves `latest`); no `major.minor` tag is created.
 
 ## Project layout and tests
 

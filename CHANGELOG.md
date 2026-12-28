@@ -3,9 +3,9 @@
 The server is an unreleased candidate. **No final server release is tagged, published or deployed.**
 
 Releases publish the image for linux/amd64 and linux/arm64 to
-`ghcr.io/dellarb/cargopants`, with `latest` moving to each stable release. The
-README quick start pulls `latest`; the product is in development until the
-first release is tagged.
+`ghcr.io/dellarb/cargopants`, with `latest` moving to each stable release (and to pre-releases until
+the first stable release exists). The README quick start pulls `latest`; the product is in
+development until the first release is tagged.
 
 ## CLI 0.1.0
 
