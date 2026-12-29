@@ -1052,7 +1052,7 @@
 
     var columns = ["App", "Status", "Mode", "Release", "Releases", "CPU", "Memory", "Data", "Actions"];
     var heads = columns.map(function (label) {
-      var hint = { CPU: "Sampled worker CPU. 100% equals one logical core.", Memory: "Worker resident memory (RSS).", Data: "Last sampled size of PocketBase data." }[label];
+      var hint = { CPU: "Worker CPU use as a moving average over the last ~30 s. 100% equals one logical core.", Memory: "Worker resident memory (RSS).", Data: "Last sampled size of PocketBase data." }[label];
       // The last column is buttons only: there is nothing to sort by.
       return el("th", { scope: "col", role: "columnheader", title: hint, class: label === "Actions" ? "sort-blank" : null }, label);
     });
@@ -2583,8 +2583,8 @@
     gauges.appendChild(el("div", { class: "gauge" },
       el("div", { class: "gauge-label" }, "CPU"),
       el("div", { class: "gauge-value" }, hasCpu ? Math.round(cpu * 10) / 10 + "%" : "—"),
-      hasCpu ? meterBar([{ value: cpu, className: cpu > 85 ? "hot" : "" }], 100, "CPU " + Math.round(cpu) + "%") : null,
-      el("div", { class: "gauge-note" }, hasCpu ? "of one core, sampled" : "Not running")));
+      hasCpu ? meterBar([{ value: cpu, className: cpu > 85 ? "hot" : "" }], 100, "CPU " + Math.round(cpu) + "%, about 30 s average") : null,
+      el("div", { class: "gauge-note" }, hasCpu ? "of one core, ~30 s average" : "Not running")));
 
     var data = storage.data || 0;
     var rel = storage.releases || 0;

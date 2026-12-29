@@ -6703,7 +6703,7 @@
               "number",
               "null"
             ],
-            "description": "Sampled worker CPU use. 100 percent is one logical core. Null when no current sample is available."
+            "description": "Worker CPU use as a moving average over the recent samples (half-life 30 seconds, D155), not one sampling window. 100 percent is one logical core. Null when no current sample is available."
           },
           "uptime_seconds": {
             "type": [

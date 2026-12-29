@@ -31,6 +31,12 @@ pub fn read_proc(pid: u32) -> Option<(u64, u64)> {
 
 pub use crate::fdtree::walk_bytes;
 
+/// D155: the CPU value an app reports: the smoothed average once two samples
+/// exist, the single sample before that, null when nothing was sampled yet.
+pub fn reported_cpu(sample: &ResourceSample) -> Option<f64> {
+    sample.cpu_average().or(sample.cpu_percent)
+}
+
 fn measure_storage(dir: &Path, files: &mut u64) -> std::io::Result<Storage> {
     use crate::fdtree::measure;
     Ok(Storage {
@@ -139,7 +145,7 @@ impl Platform {
         };
         let (sample_rss, sample_cpu, storage) = {
             let s = rt.sample.lock().expect("sample");
-            (s.rss_bytes, s.cpu_percent, s.storage.map(|(_, s)| s))
+            (s.rss_bytes, reported_cpu(&s), s.storage.map(|(_, s)| s))
         };
         let running = rt.runtime_name() == "running";
         let inflight = rt.inflight.load(Ordering::Acquire);
@@ -294,9 +300,9 @@ impl Platform {
                     if let Some((prev, at)) = s.prev_ticks {
                         let dt = at.elapsed().as_secs_f64();
                         if dt > 0.0 {
-                            s.cpu_percent = Some(
-                                ((ticks.saturating_sub(prev)) as f64 / hz / dt * 100.0).max(0.0),
-                            );
+                            let instant =
+                                ((ticks.saturating_sub(prev)) as f64 / hz / dt * 100.0).max(0.0);
+                            s.record_cpu(instant, dt, Instant::now());
                         }
                     }
                     s.prev_ticks = Some((ticks, Instant::now()));
@@ -304,8 +310,7 @@ impl Platform {
             } else if rt.worker.try_lock().is_ok() {
                 let mut s = rt.sample.lock().expect("sample");
                 s.rss_bytes = None;
-                s.cpu_percent = None;
-                s.prev_ticks = None;
+                s.reset_cpu();
             }
             let mut sample = rt.sample.lock().expect("sample");
             let interval = if route.allowance.is_some() {
@@ -559,5 +564,43 @@ mod tests {
         sample.record_enforcement_storage(at(60), small);
         assert!(!sample.storage_enforcement_due(at(119), STORAGE_SAMPLE_EVERY));
         assert!(sample.storage_enforcement_due(at(120), STORAGE_SAMPLE_EVERY));
+    }
+
+    /// D155: the reported percentage is a moving average over the recent
+    /// samples, not the last 2 s window, and a fresh worker starts clean.
+    #[test]
+    fn cpu_is_smoothed_over_the_recent_samples() {
+        let t0 = Instant::now();
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+        let mut sample = ResourceSample::default();
+        assert_eq!(reported_cpu(&sample), None);
+        // One busy window: reported as-is until a second sample exists.
+        sample.record_cpu(40.0, 2.0, at(0));
+        assert_eq!(reported_cpu(&sample), Some(40.0));
+        // Idle windows pull the average down gradually, not instantly.
+        sample.record_cpu(0.0, 2.0, at(2));
+        let after_one_idle = reported_cpu(&sample).unwrap();
+        assert!(
+            after_one_idle > 37.0 && after_one_idle < 40.0,
+            "one idle 2 s window barely moves a 30 s average: {after_one_idle}"
+        );
+        for i in 3..=60 {
+            sample.record_cpu(0.0, 2.0, at(i));
+        }
+        let settled = reported_cpu(&sample).unwrap();
+        assert!(
+            settled < 10.0,
+            "sustained idle decays the average: {settled}"
+        );
+        // A late tick is weighted by its own elapsed time: one 30 s jump is
+        // half the weight, not the same weight as a 2 s tick.
+        let mut late = ResourceSample::default();
+        late.record_cpu(100.0, 2.0, at(0));
+        late.record_cpu(0.0, 30.0, at(30));
+        assert!((reported_cpu(&late).unwrap() - 50.0).abs() < 0.001);
+        // A restart starts from scratch.
+        sample.reset_cpu();
+        assert_eq!(reported_cpu(&sample), None);
+        assert_eq!(sample.prev_ticks, None);
     }
 }

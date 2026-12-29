@@ -1072,8 +1072,7 @@ impl Platform {
                 {
                     let mut s = rt.sample.lock().expect("sample");
                     s.rss_bytes = None;
-                    s.cpu_percent = None;
-                    s.prev_ticks = None;
+                    s.reset_cpu();
                 }
                 let startup_ms = u64::try_from(launched.elapsed().as_millis()).unwrap_or(u64::MAX);
                 self.log_event(

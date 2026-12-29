@@ -208,13 +208,18 @@ impl Storage {
     }
 }
 
-/// D33: the latest sample only, no history.
+/// D33: the latest sample only, no history. D155: `cpu_percent` is a time-weighted
+/// moving average over the recent samples, never one 2 s window.
 #[derive(Default)]
 pub struct ResourceSample {
     pub pending_scan: Option<&'static str>,
     pub rss_bytes: Option<u64>,
     pub cpu_percent: Option<f64>,
+    /// Cumulative worker CPU ticks and when they were read.
     pub prev_ticks: Option<(u64, Instant)>,
+    /// The smoothed value's age and weight, so a late tick is weighted by
+    /// its own elapsed time rather than by a fixed per-tick constant.
+    pub cpu_avg: Option<(f64, Instant)>,
     /// The latest observed storage and when it was observed (live reporting).
     pub storage: Option<(Instant, Storage)>,
     /// When the enforcement sampler last took its own storage sample. Kept
@@ -224,7 +229,41 @@ pub struct ResourceSample {
     pub over_allowance_logged: Option<Instant>,
 }
 
+/// D155: the half-life of the smoothed CPU reading. An app that runs a request
+/// every few seconds still shows a steady number instead of flickering
+/// between an idle and a busy 2 s window.
+pub const CPU_AVERAGE_HALF_LIFE: Duration = Duration::from_secs(30);
+
 impl ResourceSample {
+    /// D155: fold one instantaneous `cpu_percent` sample taken `dt` seconds
+    /// after the previous one into the moving average. The weight of the new
+    /// sample follows from `dt`, so an irregular tick does not skew the
+    /// average; the first sample after a start is the average itself.
+    pub fn record_cpu(&mut self, instant: f64, dt: f64, at: Instant) {
+        self.cpu_percent = Some(instant.max(0.0));
+        let alpha = if dt > 0.0 {
+            1.0 - 0.5f64.powf(dt / CPU_AVERAGE_HALF_LIFE.as_secs_f64())
+        } else {
+            0.0
+        };
+        self.cpu_avg = Some(match self.cpu_avg {
+            Some((avg, _)) => (avg + alpha * (instant - avg), at),
+            None => (instant, at),
+        });
+    }
+
+    /// D155: the smoothed reading, or null before the first two samples.
+    pub fn cpu_average(&self) -> Option<f64> {
+        self.cpu_avg.map(|(avg, _)| avg)
+    }
+
+    /// D155: a started or stopped worker starts a fresh average.
+    pub fn reset_cpu(&mut self) {
+        self.cpu_percent = None;
+        self.prev_ticks = None;
+        self.cpu_avg = None;
+    }
+
     /// Record a live observation (status display, upload preflight): updates
     /// the reported value only, never the enforcement timer.
     pub fn observe_storage(&mut self, at: Instant, storage: Storage) {

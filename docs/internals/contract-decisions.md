@@ -54,7 +54,7 @@ when an entire decision retires. Resolve conflicting rules in the affected recor
 
 - [Traffic, storage and resource limits](#traffic-storage-and-resource-limits)
   [D121](#d121--request-download-and-file-limits-sized-for-real-traffic-amends-d23-d30-d33-d89-d90-d91), [D89](#d89--app-traffic-realtime-streams-free-their-request-slots-request-bodies-stream-amends-d23-d30), [D90](#d90--the-largest-app-request-body-is-a-host-setting-amends-d89-d23), [D145](#d145--app-websockets-amends-d68-d91-and-d121)
-  [D32](#d32--storage-accounting-allowance-and-the-free-space-floor), [D33](#d33--hard-versus-reactive-limits-and-rlimit_fsize), [D37](#d37--resource-controls-in-ordinary-docker), [D91](#d91--production-readiness-audit-fixes-amends-d30-d31-d59-d89)
+  [D32](#d32--storage-accounting-allowance-and-the-free-space-floor), [D33](#d33--hard-versus-reactive-limits-and-rlimit_fsize), [D155](#d155--the-reported-cpu-is-a-moving-average-amends-d33), [D37](#d37--resource-controls-in-ordinary-docker), [D91](#d91--production-readiness-audit-fixes-amends-d30-d31-d59-d89)
   [D131](#d131--each-app-is-held-to-256-threads-extends-d33)
 
 - [Scheduled jobs](#scheduled-jobs)
@@ -2500,7 +2500,7 @@ shutdown ends the connection, including when a peer has stopped reading.
 | free-space floor | hard for upload/activation; **reactive** warning otherwise | D32 |
 | memory | **reactive** (D37) | `PLATFORM_MEMORY_LIMIT`: sampled RSS → terminate + cooldown; kernel `RLIMIT_DATA` backstop |
 | OOM preference | kernel `oom_score_adj` 800 | biases victim selection toward workers |
-| CPU | observed only | sampled `cpu_percent`, no limit; `GOMAXPROCS=2` |
+| CPU | observed only | `cpu_percent`, a 30 s moving average (D155); no limit; `GOMAXPROCS=2` |
 
 - `RLIMIT_FSIZE` is 64 GiB (D121). It only stops a runaway single file: a worker that
   passes it is killed with SIGXFSZ. The per-app allowance is the budget.
@@ -2510,7 +2510,22 @@ shutdown ends the connection, including when a peer has stopped reading.
   rejects at admission; a *reactive* limit only logs, flags and (D37)
   terminates, always behind the D30 cooldown. Nothing here is called a
   quota.
-- No metrics history: only the latest sample is kept.
+- No metrics history: only the latest sample is kept. `cpu_percent` is the latest
+  smoothed value, not a stored series (D155).
+
+### D155 — The reported CPU is a moving average (amends D33)
+
+- `cpu_percent` is the worker's CPU use as a time-weighted moving average over the
+  recent samples (half-life 30 s, `CPU_AVERAGE_HALF_LIFE`), never a single 2 s
+  window: an app that handles a request every few seconds shows a steady number
+  instead of flickering between idle and busy. Each sample's weight follows from
+  its own elapsed time, so a late tick is not over-weighted.
+- The first sample after a start is the reported value until a second one exists
+  (a worker only just started has no average yet); a worker that stops clears the
+  average, so the next start begins fresh. The value is still the latest sample
+  only: nothing is persisted (D33).
+- 100 percent is still one logical core. The dashboard says the reading is an
+  average over about 30 s in the CPU column hint and the resources gauge note.
 
 ### D37 — Resource controls in ordinary Docker
 
@@ -2547,7 +2562,7 @@ shutdown ends the connection, including when a peer has stopped reading.
   The free-space floor is checked before an upload writes anything (the body is held in memory,
   ≤ 64 MiB, and extraction is admitted with declared sizes and headroom) and
   before activation; import applies the same check.
-- **CPU:** observed only (`cpu_percent`); `GOMAXPROCS=2` bounds Go's
+- **CPU:** observed only (`cpu_percent`, a moving average per D155); `GOMAXPROCS=2` bounds Go's
   parallelism. Disclosed as unsupported.
 - D49 requires ABI 6 or newer whenever the Landlock layer is selected.
 
