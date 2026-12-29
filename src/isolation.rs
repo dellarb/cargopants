@@ -45,6 +45,9 @@ pub const APP_ID_MAX: u32 = 59999;
 /// D91: the last identity is never given to an app. It runs the integrity check of an
 /// imported archive's database, which has no app (and so no identity) yet.
 pub const SCRATCH_ID: u32 = APP_ID_MAX;
+/// D154: the preview connector's identity. The connector runs outside the launcher's sandbox,
+/// so no app may share its uid; and it is not the gateway's, so it can read nothing in `./data`.
+pub const CONNECTOR_ID: u32 = APP_ID_MAX + 1;
 
 /// The capabilities the gateway keeps after the bootstrap drop, by number and name. All are
 /// in Docker's default capability set; none is `SYS_ADMIN`, `SYS_PTRACE` or `NET_ADMIN`.
@@ -296,6 +299,11 @@ pub fn become_app(id: u32) -> io::Result<()> {
         return Err(io::Error::from_raw_os_error(libc::EPERM));
     }
     switch_identity(id)
+}
+
+/// [`become_app`] for the preview connector ([`CONNECTOR_ID`]).
+pub fn become_connector() -> io::Result<()> {
+    switch_identity(CONNECTOR_ID)
 }
 
 fn switch_identity(id: u32) -> io::Result<()> {
@@ -704,7 +712,8 @@ mod tests {
         assert!(src.contains(&format!("#define APP_ID_MAX {APP_ID_MAX}U")));
         assert!(!is_app_id(crate::naming::CONTAINER_UID));
         assert!(!is_app_id(0) && !is_app_id(65534));
-        const { assert!(APP_ID_MAX < 65536, "inside every user-namespace mapping") };
+        assert!(!is_app_id(CONNECTOR_ID));
+        const { assert!(CONNECTOR_ID < 65536, "inside every user-namespace mapping") };
     }
 
     #[test]

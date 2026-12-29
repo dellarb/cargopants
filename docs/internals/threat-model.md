@@ -211,7 +211,8 @@ prevents two gateways on one data directory.
 - UID separation is only as good as the launcher. A process running as the
   same app UID outside the launcher (under the Docker default profile alone)
   would regain Unix sockets, SysV IPC and fork; the launcher's seccomp filter,
-  not the UID, is what removes them. Never run app code outside it.
+  not the UID, is what removes them. Never run app code outside it, and never
+  run a gateway helper under an app's UID (the preview connector has its own, D154).
 - Calling listen on an unbound socket can allocate an ephemeral port.
   Startup rejects overlap with the worker range (20000–29999). Publish
   only the gateway port. All workers share the container network.

@@ -10,9 +10,12 @@ Playwright spec in tests/browser/ (scripts/browser-test.sh), run separately
 against this same gateway shape and recorded as local evidence.
 """
 import json
+import os
 import unittest
+from pathlib import Path
 
-from harness import BOOTSTRAP, MGMT_HOST, NAMES, Gateway, Workdir, code, http, zip_release
+from harness import (APP_ID_MIN, BOOTSTRAP, GATEWAY_UID, MGMT_HOST, NAMES, Gateway, Workdir, code, http,
+                     pids_by_cmdline, pocketbase_rejected_auth, zip_release)
 
 BASE = "apps.example.test"
 SECRET = "dashboard-e2e-synthetic-secret"
@@ -63,6 +66,47 @@ class DashboardServing(unittest.TestCase):
             self.assertNotIn("preview_url", gw.api("GET", app)[2])
             for method in ("POST", "DELETE"):
                 self.assertEqual(gw.api(method, path)[0], 403)
+
+    def deployed(self, root):
+        gw = self.gateway(root)
+        gw.create_app("notes", email=None)
+        self.assertEqual(gw.set_vars("notes", {"NOTES_GREETING": {"value": "hello"}})[0], 200)
+        self.assertEqual(gw.upload("notes", zip_release("notes-v1"))[0], 201)
+        self.assertEqual(gw.activate("notes", "1.0.0")[0], 200)
+        return gw
+
+    def connectors(self):
+        """Running preview connectors: tests/e2e/cloudflared, so no test opens a real tunnel."""
+        return pids_by_cmdline([b"/usr/local/bin/cloudflared"])
+
+    def test_preview_serves_only_its_app_from_an_identity_no_worker_has(self):
+        app = "/api/v1/apps/notes"
+        with Workdir() as root:
+            gw = self.deployed(root)
+            url = "https://offline-test.trycloudflare.com"
+            s, _, b = gw.api("POST", app + "/preview")
+            self.assertEqual((s, b), (200, {"url": url}))
+            shown = gw.api("GET", app)[2]
+            self.assertEqual(shown["preview_url"], url)
+            pid, = self.connectors()
+            args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+            port = int(args[args.index(b"--url") + 1].rsplit(b":", 1)[1])
+            page = gw.host(shown["hostname"], raw=True)[2]
+            # Whatever Host arrives, the request goes to this app and never to management.
+            for host in (shown["hostname"], MGMT_HOST, "unknown.example.test"):
+                s, _, body = http(port, "GET", "/", host, raw=True)
+                self.assertEqual((s, body), (200, page))
+                s, _, b = http(port, "GET", "/api/v1/host/settings", host, key=BOOTSTRAP)
+                self.assertTrue(pocketbase_rejected_auth(s, b), (s, b))
+                self.assertEqual(http(port, "GET", "/_/", host)[0], 403)
+            # The connector runs outside the launcher's sandbox, so app code must not share its UID.
+            uid = os.stat(f"/proc/{pid}").st_uid
+            self.assertNotIn(uid, (0, GATEWAY_UID))
+            self.assertFalse(APP_ID_MIN <= uid < 60000, f"uid {uid} belongs to an app")
+            self.assertEqual(gw.api("DELETE", app + "/preview")[0], 200)
+            self.assertEqual(self.connectors(), [])
+            with self.assertRaises(ConnectionRefusedError):
+                http(port, "GET", "/", MGMT_HOST)
 
     def test_shell_and_assets_only_on_management_host(self):
         with Workdir() as root:

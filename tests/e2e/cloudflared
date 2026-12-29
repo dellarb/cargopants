@@ -1,0 +1,10 @@
+#!/usr/bin/python3 -I
+"""Test image only: stands in for the preview connector (D154), so no test opens a real tunnel.
+
+Prints the two lines the gateway waits for and stays up until it is stopped."""
+import signal
+import sys
+
+print("INF |  https://offline-test.trycloudflare.com  |", file=sys.stderr)
+print("INF Registered tunnel connection connIndex=0", file=sys.stderr, flush=True)
+signal.pause()

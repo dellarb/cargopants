@@ -12,6 +12,13 @@ assets (six binaries, `install.sh`, `install.ps1`, licences and `SHA256SUMS`). A
 match the versions in `Cargo.toml` and `cli/Cargo.toml`. The installers download from their own
 release tag.
 
+## Unreleased
+
+- **Public previews run apart from the app.** The Cloudflare connector used the shared app's own
+  system user, outside that app's sandbox. It now has a user of its own, so on a host without
+  Landlock app code cannot interfere with it. To avoid this on beta.3, set
+  `DISABLE_CLOUDFLARE_PREVIEW=true` (D154).
+
 ## v0.1.0-beta.3
 
 - **Temporary Cloudflare previews.** On an app's page in the dashboard, a host admin can choose

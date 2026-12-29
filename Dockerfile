@@ -168,6 +168,7 @@ RUN mkdir -p /opt/abi99/bin \
     && ln -s /usr/local/bin/launcher-abi99 "/opt/abi99/bin/$(gateway names | sed -n 's/^LAUNCHER_NAME=//p')" \
     && ln -s /usr/local/libexec /opt/abi99/libexec
 COPY tests/e2e /opt/tests/e2e
+COPY --chmod=0755 tests/e2e/cloudflared /usr/local/bin/cloudflared
 COPY tests/fixtures /opt/tests/fixtures
 COPY examples/Caddyfile examples/Caddyfile.wildcard /opt/tests/
 # The harness starts as root like the runtime entry point, so each gateway it starts

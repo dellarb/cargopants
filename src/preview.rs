@@ -104,7 +104,6 @@ pub(crate) async fn start(
                 "Enable the app and activate a release before sharing.",
             ));
         }
-        let uid = p.app_uid(&id).await.map_err(|_| unavailable())?;
         let mut slot = rt.preview.lock().await;
         if p.stopping.load(Ordering::Acquire) {
             return Err(unavailable());
@@ -112,7 +111,7 @@ pub(crate) async fn start(
         if let Some(active) = slot.as_ref().filter(|v| !v.task.is_finished()) {
             active.url.clone()
         } else {
-            let preview = launch(p.clone(), route.app_uuid.clone(), &route.hostname, uid)
+            let preview = launch(p.clone(), route.app_uuid.clone(), &route.hostname)
                 .await
                 .map_err(|_| unavailable())?;
             let url = preview.url.clone();
@@ -165,7 +164,7 @@ fn public_url(line: &str) -> Option<String> {
     })
 }
 
-async fn launch(p: Arc<Platform>, uuid: String, host: &str, uid: u32) -> std::io::Result<Preview> {
+async fn launch(p: Arc<Platform>, uuid: String, host: &str) -> std::io::Result<Preview> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = format!("http://{}", listener.local_addr()?);
     let mut cmd = Command::new("/usr/local/bin/cloudflared");
@@ -192,7 +191,7 @@ async fn launch(p: Arc<Platform>, uuid: String, host: &str, uid: u32) -> std::io
     let parent = std::process::id();
     unsafe {
         cmd.pre_exec(move || {
-            crate::isolation::become_app(uid)?;
+            crate::isolation::become_connector()?;
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) < 0 {
                 return Err(std::io::Error::last_os_error());
             }

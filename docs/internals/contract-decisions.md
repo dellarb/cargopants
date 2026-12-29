@@ -617,8 +617,10 @@ sign-in. An app made before a base was set used to keep the wrong primary name.
 
 Only a host caller can start or stop sharing or read the URL through the management
 API. The gateway keeps one connector per shared app in memory. It launches the
-image-pinned binary with the app identity, an empty inherited environment and
-loopback metrics. The connector is a gateway helper with outbound network access.
+image-pinned binary with an empty inherited environment and loopback metrics, as
+uid and gid 60000. That identity belongs to no app and not to the gateway: the
+connector is a gateway helper with outbound network access and without the
+launcher's sandbox, so under an app's uid the app's code could reach into it (D49).
 It uses no worker credentials and leaves the worker’s egress policy unchanged.
 
 Each connector gets a loopback HTTP/1 gateway listener bound to the app UUID.
