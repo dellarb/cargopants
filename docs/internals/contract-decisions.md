@@ -40,6 +40,7 @@ when an entire decision retires. Resolve conflicting rules in the affected recor
   [D58](#d58--release-notes-are-optional-write-once-plain-text-in-a-request-header), [D86](#d86--count-only-pending-staged-releases-re-activating-an-older-release-is-rollback-amends-d85), [D84](#d84--per-app-pocketbase-runtimes), [D62](#d62--discovery-links-to-the-default-pocketbase-version)
   [D148](#d148--runtime-security-floor-and-http1-transport), [D137](#d137--stock-runtimes-are-downloaded-when-needed-amends-d84), [D138](#d138--runtimes-come-from-the-mirror-first-upstream-as-fallback-amends-d137), [D123](#d123--a-runtime-upgrade-can-keep-the-active-release-amends-d84)
   [D136](#d136--deploy-may-upgrade-its-own-apps-runtime-amends-d84), [D135](#d135--optional-release-bound-pocketbase-binaries-extends-d7-d9-d84-d85), [D103](#d103--remove-the-bundled-extension-runtime-supersedes-the-extension-decisions)
+  [D153](#d153--the-cli-installer-url-names-the-release-so-a-pre-release-serves-it-extends-the-d7-release-rule)
 
 - [Variables and settings](#variables-and-settings)
   [D11](#d11--variables-reserved-settings-and-update-failure), [D12](#d12--encryption-key), [D21](#d21--host-settings-not-free-form-host-variables), [D109](#d109--host-level-application-defaults)
@@ -1810,6 +1811,19 @@ refused like any unknown field (`manifest_invalid`), and an archived `PLATFORM_A
 setting like any unknown `PLATFORM_` setting (`reserved_variable`). Schema step 22 drops the old
 tables; steps 20 and 21 keep their numbers and SQL so older databases can still be upgraded.
 The original record is in the [archive](decision-archive.md#d103--remove-the-bundled-extension-runtime-supersedes-the-extension-decisions).
+
+### D153 — The CLI installer URL names the release, so a pre-release serves it (extends the D7 release rule)
+
+GitHub's `releases/latest` only ever names a non-prerelease release, so a beta or release
+candidate is never reachable through `releases/latest/download/install.sh|install.ps1`. The
+documented one-line install URLs are versioned to the release's exact tag
+(`releases/download/v<core>-beta.<n>/install.sh` and `install.ps1`, and the same shape for a
+final or `-rc` release), which works for every release. Each installer downloads the CLI
+binaries from that same tag and keeps its pinned SHA-256 checksums. The GitHub release stays
+marked prerelease for a tag with a suffix; the GHCR image `latest` tag keeps its own rule
+(moved by a stable tag, and by a pre-release tag while no stable release exists). The README,
+the CLI guide and the CHANGELOG name the current release's tag in the URL; a published
+release is not re-tagged and has no CLI assets, so an older release's URL stays 404.
 
 ## Variables and settings
 

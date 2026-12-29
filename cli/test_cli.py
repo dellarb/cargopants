@@ -7,6 +7,7 @@ import select
 import shutil
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -62,6 +63,19 @@ class Gateway(BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.calls.append((self.path, payload))
         self.respond({"active_version": payload["version"], "outcome": "activated"})
+
+
+def config_links(env):
+    # The config directory the CLI's `dirs` crate uses: ~/.config on Linux,
+    # ~/Library/Application Support on macOS, %APPDATA% on Windows.
+    home = Path(env["HOME"])
+    if os.name == "nt":
+        base = Path(env["APPDATA"])
+    elif sys.platform == "darwin":
+        base = home / "Library/Application Support"
+    else:
+        base = home / ".config"
+    return base.joinpath("cargopants/links").glob("*.json")
 
 
 class Workflow(unittest.TestCase):
@@ -146,7 +160,7 @@ class Workflow(unittest.TestCase):
 
     def test_link_reuse_and_skip_build(self):
         self.cli("link")
-        link, = Path(self.env["HOME"]).glob(".config/cargopants/links/*.json")
+        link, = config_links(self.env)
         self.assertEqual(link.stat().st_mode & 0o777, 0o600)
         del self.env["CARGOPANTS_KEY"], self.env["CARGOPANTS_URL"]
         self.config("exit 3")

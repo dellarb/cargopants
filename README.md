@@ -45,13 +45,13 @@ On the same machine, open http://cargopants.localhost:8080, paste your `MANAGEME
 Linux and macOS:
 
 ```sh
-curl -fsSL https://github.com/dellarb/cargopants/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/dellarb/cargopants/releases/download/v0.1.0-beta.2/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://github.com/dellarb/cargopants/releases/latest/download/install.ps1 | iex
+irm https://github.com/dellarb/cargopants/releases/download/v0.1.0-beta.2/install.ps1 | iex
 ```
 
 In your PocketBase project, run

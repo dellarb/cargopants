@@ -8,9 +8,9 @@ name: Release
 # release is marked prerelease when the tag has a suffix.
 #
 # Latest rule: a stable tag always moves `latest` (GHCR and the GitHub release). A pre-release tag
-# moves `latest` only while no stable release exists — so before the first stable release the
-# README quick start and the .../releases/latest/download/install.sh URL work; once a stable release
-# exists a pre-release is a GitHub prerelease and never moves `latest`.
+# moves `latest` only while no stable release exists. A GitHub pre-release is never the repository's
+# `latest` release, so the CLI install URLs name the exact tag
+# (releases/download/<tag>/install.sh|install.ps1) rather than .../releases/latest/download (D153).
 #
 # A manual run (workflow_dispatch) builds and smoke-tests everything without pushing the image or
 # creating or editing a release, so the path can be rehearsed.
@@ -291,6 +291,10 @@ jobs:
               echo "::error::$installer does not download from release $TAG"
               exit 1
             fi
+            if grep -Fq "releases/latest/" "dist/$installer"; then
+              echo "::error::$installer points at releases/latest, which a pre-release never serves (D153)"
+              exit 1
+            fi
           done
       - name: Create GitHub release with the CLI assets
         env:
@@ -306,7 +310,7 @@ jobs:
           if [ "$LATEST" = "true" ]; then flag+=(--latest); else flag+=(--latest=false); fi
           printf '%s\n\n%s\n\n%s\n' \
             "Container image: \`$IMAGE:$TAG\` (linux/amd64, linux/arm64). $status" \
-            "Standalone CLI for Linux, macOS and Windows (x64 and ARM64): \`install.sh\`, \`install.ps1\` and the six binaries are attached to this release. See docs/cli.md." \
+            "Standalone CLI for Linux, macOS and Windows (x64 and ARM64): \`install.sh\`,\n\`install.ps1\` and the six binaries are attached to this release. Install with\n\`curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/install.sh | sh\`\n(Linux, macOS) or\n\`irm https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/install.ps1 | iex\`\n(PowerShell). See docs/cli.md." \
             "See CHANGELOG.md for the changes in this release." > notes.md
           gh release create "$TAG" --verify-tag "${flag[@]}" --title "$TAG" --notes-file notes.md
           gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY"

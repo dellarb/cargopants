@@ -16,7 +16,8 @@ release tag.
 
 - Prebuilt `cargopants` client for Linux, macOS and Windows (x64 and ARM64) with checksum-pinned
   one-line installers, attached to each release tag with the server image. Install with
-  `https://github.com/dellarb/cargopants/releases/latest/download/install.sh` or `install.ps1`.
+  `https://github.com/dellarb/cargopants/releases/download/v0.1.0-beta.2/install.sh` or `install.ps1`
+  (D153).
   See [the command-line guide](docs/cli.md).
 
 ## V1 candidate (decisions D1–D151)

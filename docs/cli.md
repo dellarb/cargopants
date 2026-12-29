@@ -5,34 +5,35 @@ Install the command-line client. It is one prebuilt binary for x64 and ARM64.
 Linux and macOS:
 
 ```sh
-curl -fsSL https://github.com/dellarb/cargopants/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/dellarb/cargopants/releases/download/v0.1.0-beta.2/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://github.com/dellarb/cargopants/releases/latest/download/install.ps1 | iex
+irm https://github.com/dellarb/cargopants/releases/download/v0.1.0-beta.2/install.ps1 | iex
 ```
 
 Then run `cargopants deploy` from your project, as below.
 
-The installer checks the download against the SHA-256 pinned for that release. The installer
-downloads the CLI from the same release it came from; the `latest` URL serves the newest stable
-release, or a pre-release while no stable release exists. It installs for your user, in
+The installer checks the download against the SHA-256 pinned for that release. It downloads the
+CLI from the release named in the URL; each release's installers point at their own tag, so
+replace `v0.1.0-beta.2` with another release tag to install that version. GitHub's
+`releases/latest` URL never names a beta or release candidate. It installs for your user, in
 `~/.local/bin` or
 `%LOCALAPPDATA%\Programs\cargopants`. Set `CARGOPANTS_INSTALL_DIR` to change that.
 On Linux and macOS, run the `export PATH` line it prints if the folder is not already on your `PATH`.
 
-If the URL returns 404 because the repository is private, download the release with an
-authorised [GitHub CLI](https://cli.github.com) and install from that copy.
+To install from the newest non-prerelease release, or an older one, name its tag in the URL or
+download it with the [GitHub CLI](https://cli.github.com) and install from that copy:
 
 ```sh
-gh release download latest -R dellarb/cargopants -p install.sh -p 'cargopants-*' -D cargopants-cli &&
+gh release download v0.1.0-beta.2 -R dellarb/cargopants -p install.sh -p 'cargopants-*' -D cargopants-cli &&
 CARGOPANTS_BASE_URL="file://$PWD/cargopants-cli" sh cargopants-cli/install.sh
 ```
 
 ```powershell
-gh release download latest -R dellarb/cargopants -p install.ps1 -p 'cargopants-*' -D cargopants-cli
+gh release download v0.1.0-beta.2 -R dellarb/cargopants -p install.ps1 -p 'cargopants-*' -D cargopants-cli
 $env:CARGOPANTS_BASE_URL = ([uri]"$PWD\cargopants-cli").AbsoluteUri
 Get-Content -Raw cargopants-cli\install.ps1 | iex
 ```
