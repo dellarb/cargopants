@@ -248,8 +248,9 @@ class Gateway:
             "PATH": "/usr/bin:/bin",
             env_name("DATA_DIR"): str(self.data),
             env_name("LISTEN"): f"127.0.0.1:{self.port}",
-            env_name("MANAGEMENT_HOST"): self.mgmt_host,
         }
+        if self.mgmt_host:
+            e[env_name("MANAGEMENT_HOST")] = self.mgmt_host
         if self.mgmt_port:
             e[env_name("MANAGEMENT_LISTEN")] = f"127.0.0.1:{self.mgmt_port}"
         if self.bootstrap:

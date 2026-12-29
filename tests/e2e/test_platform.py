@@ -258,6 +258,7 @@ class PlatformFlows(unittest.TestCase):
                                                        "idle_timeout": 300, "exec_timeout": 30,
                                                        "storage_allowance": "unlimited", "memory_limit": "unlimited"},
                               "base_domain": BASE, "app_base": BASE, "base_domain_supplied": False,
+                              "lan_base": None,
                               "max_active_workers": 4, "storage_floor_bytes": 256 * 1024 * 1024,
                               "request_body_max_bytes": 128 * 1024 * 1024, "log_max_bytes": 20 * 1024 * 1024, "log_max_age_days": 14,
                               "scheduled_jobs_may_sleep": False, "timezone": None,
@@ -355,7 +356,9 @@ class PlatformFlows(unittest.TestCase):
             self.addCleanup(gw.stop)
             log = gw.log.read_text()
             (token,) = re.findall(r"Sign in: (\S+)", log)
-            self.assertIn(f"http://{MGMT_HOST}:{gw.port}/", log)
+            # D152: a configured management host is named without a scheme or port, which
+            # belong to the proxy or published port in front of it.
+            self.assertIn(f"Open:    {MGMT_HOST} (", log)
             self.assertEqual(gw.api("GET", "/api/v1/apps", key=None)[0], 401)
             s, _, b = gw.api("GET", "/api/v1/keys", key=token)
             self.assertEqual((s, [(k["name"], k["scope"]["type"]) for k in b["keys"]]), (200, [("first-run", "host")]))

@@ -459,9 +459,12 @@ class Hostnames(unittest.TestCase):
         if not CADDY or not (os.path.exists(CADDY) or shutil.which(CADDY)):
             note(self, "no Caddy (E2E_CADDY_BIN): the wildcard-HTTPS case did not run")
             raise unittest.SkipTest("no Caddy binary (E2E_CADDY_BIN); the wildcard case did not run")
-        gw = self.procs.add(Gateway(self.root / "wild"))
+        # D151: no MANAGEMENT_HOST, so BASE_DOMAIN also names the dashboard,
+        # cargopants.<BASE>, which the one wildcard covers with every app.
+        dashboard = f"cargopants.{BASE}"
+        gw = self.procs.add(Gateway(self.root / "wild", mgmt_host=None, env={"BASE_DOMAIN": BASE}))
+        gw.mgmt_host = dashboard
         gw.start()
-        self.assertEqual(gw.api("PATCH", "/api/v1/host/settings", {"base_domain": BASE})[0], 200)
         port, http_port = free_port(), free_port()
         # The shipped file, with one line replaced: the certificate comes from Caddy's own CA,
         # not from a DNS challenge.
@@ -475,7 +478,7 @@ class Hostnames(unittest.TestCase):
             [CADDY, "run", "--config", str(caddyfile), "--adapter", "caddyfile"], stdout=log, stderr=log,
             env={"PATH": "/usr/bin:/bin", "HOME": str(self.root), "XDG_DATA_HOME": str(self.root / "xdg"),
                  "XDG_CONFIG_HOME": str(self.root / "cfg"), "TMPDIR": str(self.root),
-                 "GATEWAY": f"127.0.0.1:{gw.port}", "MANAGEMENT_HOST": f"https://{MGMT_HOST}:{port}",
+                 "GATEWAY": f"127.0.0.1:{gw.port}", "MANAGEMENT_HOST": f"https://{dashboard}:{port}",
                  "APP_WILDCARD": f"https://*.{BASE}:{port}"})
         self.procs.add(_Proc(proxy))
         ca = self.root / "xdg/caddy/pki/authorities/local/root.crt"
@@ -508,8 +511,8 @@ class Hostnames(unittest.TestCase):
         self.assertEqual(s, 200, b)
         self.assertEqual(get(f"shop.{BASE}")[0], 200)
         # The management API stays on its own name.
-        self.assertEqual(get(MGMT_HOST, "/api/v1/info")[0], 200)
-        self.assertEqual(get(f"shop.{BASE}", "/api/v1/info", host=MGMT_HOST)[0], 421)
+        self.assertEqual(get(dashboard, "/api/v1/info")[0], 200)
+        self.assertEqual(get(f"shop.{BASE}", "/api/v1/info", host=dashboard)[0], 421)
 
 
 if __name__ == "__main__":
