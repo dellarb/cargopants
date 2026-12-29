@@ -20,6 +20,8 @@ release tag.
   `DISABLE_CLOUDFLARE_PREVIEW=true` (D154).
 - **Restoring a disabled app ends its preview.** Restoring a backup taken while the app was disabled
   left its public link open. It now closes, as it does when you disable the app.
+- **Permanent hosting advice is complete.** The README and the startup notice now say that a real
+  install needs HTTPS-only sign-in cookies, which the supplied `compose.yaml` sets (D128).
 
 ## v0.1.0-beta.3
 

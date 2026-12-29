@@ -678,10 +678,11 @@ and published images. The README shows a minimal local trial (D128).
   work; the hardened path is the one that states it.
 - **Where the secure flag lives.** `compose.yaml` sets `COOKIE_SECURE: "true"`
   beside its loopback-only port and resource limits: copying the repository's
-  Compose file is the supported hardened install. The README quick start sets
-  nothing (plain HTTP on `127.0.0.1:8080:8080`), and the [install guide](../install.md)
-  copies `compose.yaml` and puts the HTTPS proxy in front. `docs/settings.md`
-  and `docs/proxy.md` say the same.
+  Compose file is the supported hardened install. The README quick start leaves
+  it unset (plain HTTP on the LAN, D152) and sends permanent installs to the
+  [install guide](../install.md), which copies `compose.yaml` and puts the HTTPS
+  proxy in front. `docs/settings.md`, `docs/proxy.md` and the startup notice for
+  an unset address say the same.
 - **No other change.** Cookie names, lifetimes, CSRF derivation and the grant
   flow (D76) are unchanged; the grant cookie follows the same setting.
 - **Tests.** The default-plain and opt-in-secure cases are both asserted in

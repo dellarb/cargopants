@@ -90,6 +90,9 @@ async fn status(router: &Router, host: &str) -> (u16, Value) {
 async fn a_signed_in_lan_visit_names_apps_under_the_address_and_nothing_else_does() {
     let dir = tempfile::tempdir().unwrap();
     let (p, router) = start_with(dir.path(), &[]).await;
+    // D128: the advice for a permanent install names the secure cookie, not only the domain.
+    let notice = platform_gateway::startup::address_notice(&p);
+    assert!(notice.contains("COOKIE_SECURE=true"), "{notice}");
     let settings = "/api/v1/host/settings";
     let bearer = format!("Bearer {BOOTSTRAP}");
     let auth: &[(&str, &str)] = &[("authorization", &bearer)];

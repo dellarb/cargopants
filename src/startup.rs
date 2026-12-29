@@ -450,10 +450,12 @@ pub fn address_notice(p: &Platform) -> String {
         None => String::new(),
     };
     let var = crate::config::var_name("BASE_DOMAIN");
+    let secure = crate::config::var_name("COOKIE_SECURE");
     format!(
         "Management address: {url} on this machine (use your published port if it differs).{lan}\n\
-         warning: {var} is not set. For permanent hosting, set {var} in your Compose environment \
-         (for example apps.example.com) and point the wildcard *.apps.example.com at an HTTPS reverse proxy."
+         warning: {var} is not set. For permanent hosting, set {var} (for example apps.example.com) \
+         and {secure}=true in your Compose environment, and point the wildcard *.apps.example.com at \
+         an HTTPS reverse proxy."
     )
 }
 

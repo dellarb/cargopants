@@ -51,7 +51,7 @@ This setup is plain HTTP and reachable by other devices on your network. Use it 
 `http://app1.192-168-1-20.sslip.io:8080`, with nothing to set up. They rely on [sslip.io](https://sslip.io)
 wildcard DNS, which some routers block ([details](docs/addresses.md#try-it-on-your-lan)).
 
-**For real use:** set `BASE_DOMAIN=apps.example.com` in the Compose environment and point `*.apps.example.com` at an HTTPS reverse proxy, as in [install it with HTTPS](docs/install.md). Apps are then at `app1.apps.example.com`, the dashboard and API at `cargopants.apps.example.com`, and any app can have [its own domain](docs/addresses.md).
+**For real use:** [install it with HTTPS](docs/install.md). That guide uses the supplied `compose.yaml`, which keeps port 8080 on the server itself and sign-in cookies HTTPS-only; the file above does neither. Set `BASE_DOMAIN=apps.example.com` and point `*.apps.example.com` at your HTTPS reverse proxy. Apps are then at `app1.apps.example.com`, the dashboard and API at `cargopants.apps.example.com`, and any app can have [its own domain](docs/addresses.md).
 
 <p align="center"><img src="docs/brand/marketing/cargopants-terminal.gif" width="860" alt="Simulated time-lapse of a coding agent deploying a room booking app to Cargo Pants, followed by a confirmed booking"></p>
 
