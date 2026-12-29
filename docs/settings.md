@@ -18,6 +18,7 @@ These go in `.env`, beside `compose.yaml`.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
+| `DISABLE_CLOUDFLARE_PREVIEW` | `false` | Set to `true` to disable [public previews](addresses.md#public-previews). Sharing always requires a host admin to start it. |
 | `BASE_DOMAIN` | `localhost`, plus [temporary LAN addresses](addresses.md#try-it-on-your-lan) | Your domain, such as `mydomain.com`. Apps are at `app1.mydomain.com` and the dashboard at `cargopants.mydomain.com` |
 | `MANAGEMENT_HOST` | `cargopants.` and your base domain | A different address for the dashboard |
 | `MANAGEMENT_KEY` | Made for you, shown once in the log | Your own management key, 32 to 256 characters without spaces. Changing it [replaces the old one](keys.md#change-the-management-key) |

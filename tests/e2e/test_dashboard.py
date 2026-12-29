@@ -42,6 +42,28 @@ class DashboardServing(unittest.TestCase):
     def get_dashboard(self, gw, path="/", host=MGMT_HOST, port=None):
         return http(port or gw.port, "GET", path, host, raw=True, timeout=10)
 
+    def test_preview_is_host_only_and_disabled_by_operator(self):
+        app = "/api/v1/apps/notes"
+        path = app + "/preview"
+        with Workdir() as root:
+            gw = self.gateway(root)
+            gw.create_app("notes", email=None)
+            self.assertIsNone(gw.api("GET", app)[2]["preview_url"])
+            self.assertEqual(gw.api("POST", path)[0], 409)  # no release
+            scoped = gw.api("POST", "/api/v1/keys", {
+                "name": "deploy", "scope": {"type": "app", "app": "notes"}})[2]["token"]
+            for method in ("POST", "DELETE"):
+                self.assertEqual(gw.api(method, path, key=scoped)[0], 403)
+                self.assertEqual(gw.api(method, path, key=None)[0], 401)
+            self.assertNotIn("preview_url", gw.api("GET", app, key=scoped)[2])
+            self.assertNotIn("preview_url", gw.api("GET", "/api/v1/apps", key=scoped)[2]["apps"][0])
+            self.assertEqual(gw.api("DELETE", path)[0], 200)
+            gw.stop()
+            gw = self.gateway(root, env={"DISABLE_CLOUDFLARE_PREVIEW": "true"})
+            self.assertNotIn("preview_url", gw.api("GET", app)[2])
+            for method in ("POST", "DELETE"):
+                self.assertEqual(gw.api(method, path)[0], 403)
+
     def test_shell_and_assets_only_on_management_host(self):
         with Workdir() as root:
             gw = self.gateway(root)

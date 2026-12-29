@@ -73,6 +73,8 @@ required key switch. App-key discovery is independent of switches.
 | DELETE | /api/v1/apps/{id}/hostnames/{hostname} | – | ✓ | ✓ | 11 | not the generated name (D51); app key with Deploy on this app only removes an external name, primary included — the primary resets to the generated name — and never a name in the host's range (D92) | deploy |
 | PUT | /api/v1/apps/{id}/primary-hostname | – | ✓ | ✓ | 11 | atomic, no restart (D51); app key with Deploy on this app only, external names only — never the generated name or a name in the host's range (D92) | deploy |
 | POST | /api/v1/apps/{id}/restart | – | ✓ | ✓ | 3 | an app key with Deploy on this app only (D64) | deploy |
+| POST | /api/v1/apps/{id}/preview | – | ✓ | – | 3 | temporary public preview (D154) | |
+| DELETE | /api/v1/apps/{id}/preview | – | ✓ | – | 3 | temporary public preview (D154) | |
 | POST | /api/v1/apps/{id}/start | – | ✓ | ✓ | 3 | transient start, mode unchanged (D53); an app key with Deploy on this app only (D64) | deploy |
 | POST | /api/v1/apps/{id}/stop | – | ✓ | ✓ | 3 | transient stop including always-on, mode unchanged (D53); an app key with Deploy on this app only (D64) | deploy |
 | POST | /api/v1/apps/{id}/enable | – | ✓ | ✓ | 3 | sets the mode to on-demand (D79); an app key with Deploy on this app only (D64) | deploy |

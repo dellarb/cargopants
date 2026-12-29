@@ -10,6 +10,14 @@
 # natively on AMD64 and ARM64 hosts; cross-building an ARM64 image from an AMD64 host needs
 # `docker buildx build --platform linux/arm64`; ARM64 is untested on real hardware.
 
+# Only the target architecture's verified connector enters the runtime.
+FROM scratch AS connector-amd64
+ADD --checksum=sha256:758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2 https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-linux-amd64 /cloudflared
+FROM scratch AS connector-arm64
+ADD --checksum=sha256:4dcab96c353485a9b7f3919c2762f2875560553469460c821a696b6f16e2d947 https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-linux-arm64 /cloudflared
+FROM connector-${TARGETARCH} AS connector
+ADD --checksum=sha256:58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd https://raw.githubusercontent.com/cloudflare/cloudflared/2026.12.2/LICENSE /LICENSE
+
 # TEST IMAGE ONLY (the runtime target never builds this stage): every catalogue runtime, so the
 # offline e2e suite can seed a gateway's cache. Built from pocketbase.lock alone. A runtime already
 # fetched into the build context (build/<arch>/runtimes/<version>/pocketbase) and matching the
@@ -128,6 +136,8 @@ ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends libseccomp2 restic \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -m 0700 -o 10001 -g 10001 /data
+COPY --from=connector --chmod=0755 /cloudflared /usr/local/bin/cloudflared
+COPY --from=connector --chmod=0644 /LICENSE /usr/share/doc/cloudflared/LICENSE
 COPY --from=build /out/bin/ /usr/local/bin/
 COPY --from=build /out/libexec/ /usr/local/libexec/
 # Project licence, third-party notices and the Rust crates' licence texts.

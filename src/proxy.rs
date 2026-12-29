@@ -540,6 +540,16 @@ pub async fn proxy(
     let Some(route) = p.route_snapshot().get(&host).cloned() else {
         return unknown_host(&p, &host, req.headers());
     };
+    forward(p, route, host, peer, req).await
+}
+
+pub(crate) async fn forward(
+    p: Arc<Platform>,
+    route: Arc<AppRoute>,
+    host: String,
+    peer: Option<std::net::IpAddr>,
+    req: Request<Body>,
+) -> Response {
     let code = (req.method() == Method::GET)
         .then(|| {
             req.uri()

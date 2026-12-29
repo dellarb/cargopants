@@ -22,7 +22,7 @@ when an entire decision retires. Resolve conflicting rules in the affected recor
   [D43](#d43--the-client-address-stock-pocketbase-is-given-i12), [D132](#d132--compose-trusts-the-proxy-on-its-own-host-amends-d28)
 
 - [Keys, permissions and sessions](#keys-permissions-and-sessions)
-  [D139](#d139--a-first-run-with-nothing-to-configure-amends-d3-d45-d128), [D150](#d150--the-dashboard-flags-an-unset-management-hostname-extends-d139), [D151](#d151--base_domain-names-everything-extends-d51-d139-d150), [D152](#d152--temporary-lan-addresses-with-nothing-configured-extends-d51-d139-d151), [D3](#d3--first-key-and-the-lockout-rule), [D45](#d45--a-configured-management-key-applied-on-every-start), [D122](#d122--migrating-the-first-key-and-compose-setup)
+  [D139](#d139--a-first-run-with-nothing-to-configure-amends-d3-d45-d128), [D150](#d150--the-dashboard-flags-an-unset-management-hostname-extends-d139), [D151](#d151--base_domain-names-everything-extends-d51-d139-d150), [D152](#d152--temporary-lan-addresses-with-nothing-configured-extends-d51-d139-d151), [D154](#d154--temporary-public-app-previews), [D3](#d3--first-key-and-the-lockout-rule), [D45](#d45--a-configured-management-key-applied-on-every-start), [D122](#d122--migrating-the-first-key-and-compose-setup)
   [D128](#d128--plain-http-cookie-default-a-hardened-compose-sets-cookie_securetrue), [D10](#d10--dashboard-sessions-csrf-and-tls), [D4](#d4--keys-format-storage-expiry-and-management-authority), [D5](#d5--scope-enforcement)
   [D127](#d127--trusted-app-keys), [D60](#d60--one-credential-for-an-explicit-set-of-apps), [D61](#d61--discovery-reports-a-single-app-keys-effective-permissions), [D64](#d64--app-set-keys-may-be-issued-app-management-duties)
   [D85](#d85--upload-and-deploy-are-independent), [D65](#d65--one-keys-token-can-be-rotated-in-place-and-a-revoke-can-rotate), [D67](#d67--a-live-keys-settings-can-be-edited-in-place-without-a-new-token), [D63](#d63--a-dead-key-row-can-be-deleted-and-the-dashboard-keeps-stubs-out-of-the-way)
@@ -612,6 +612,21 @@ sign-in. An app made before a base was set used to keep the wrong primary name.
 - **Scoped keys** cannot claim any `*.<private-ip>.sslip.io` name (D92).
 - **No lockout.** The IP dashboard never depends on DNS. Storing a base ends automatic mode, so doing it
   from a LAN IP or loopback name is `409 temporary_address`.
+
+### D154 — Temporary public app previews
+
+Only a host caller can start or stop sharing or read the URL through the management
+API. The gateway keeps one connector per shared app in memory. It launches the
+image-pinned binary with the app identity, an empty inherited environment and
+loopback metrics. The connector is a gateway helper with outbound network access.
+It uses no worker credentials and leaves the worker’s egress policy unchanged.
+
+Each connector gets a loopback HTTP/1 gateway listener bound to the app UUID.
+Every request uses the current primary route for that UUID and the ordinary
+worker proxy. Incoming hostnames cannot select a route. The listener rejects
+native admin requests and grants and treats the client address as unknown,
+even if the main listener trusts a local proxy. Management has no handler here.
+Cloudflare independently selects the public tunnel by hostname at its edge.
 
 ### D3 — First key and the lockout rule
 

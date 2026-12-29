@@ -31,6 +31,28 @@ certificate.
 The supplied `compose.yaml` only accepts a proxy on the same machine. If yours runs elsewhere, read the
 [proxy page](proxy.md#a-proxy-on-another-machine) before you start.
 
+## Public previews
+
+For temporary testing, choose **Share preview** beside an enabled app’s address and
+confirm. Only host admins can share. **Copy** copies the second link. The normal
+address and app permissions stay in place. Each start gets a new public HTTPS URL.
+Choose **Stop sharing** to close the tunnel and leave the app available as usual.
+App sleep, stop, disable, deletion and container restart also end sharing.
+
+Anyone can reach the app through Cloudflare. Use test data and keep app authentication
+on. A new link may briefly show a DNS error or HTTP 530 while Cloudflare sets up
+the route. The gateway blocks management and native admin routes on this link. Cloudflare
+selects tunnels by public hostname, so a known second public hostname can reach its
+own tunnel. The link provides no privacy or uptime guarantee. Server-sent events
+(including PocketBase realtime) are unavailable. Check redirects and sign-in flows
+that depend on the normal app address.
+
+No account or inbound port is needed. Each active preview runs one connector
+(about 40 MiB in testing) with outbound HTTPS and TCP 7844. If it exits, start a new
+preview manually. Set `DISABLE_CLOUDFLARE_PREVIEW=true` and recreate the container to
+remove sharing for all apps. See [Quick Tunnels](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/)
+and [Cloudflare terms](https://www.cloudflare.com/website-terms/).
+
 ## Try it on your LAN
 
 With no domain configured you don't need to set anything. Open `http://<server IP>:8080` (your published

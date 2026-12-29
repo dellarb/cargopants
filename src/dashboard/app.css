@@ -1607,3 +1607,8 @@ details.disclosure[open] > summary { margin-bottom: 0.75rem; }
 .limit-track input:hover::-webkit-slider-thumb { transform: scale(1.12); }
 .limit-track input:active::-webkit-slider-thumb { transform: scale(1.2); }
 .limit-ends { display: flex; justify-content: space-between; color: var(--muted); font-size: 0.75rem; }
+
+.preview-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; max-width: 100%; font: inherit; }
+.preview-controls:empty { display: none; }
+.preview-controls a { overflow-wrap: anywhere; white-space: normal; color: var(--accent); font-size: 0.8rem; }
+.preview-controls .button { padding: 0.16rem 0.4rem; }

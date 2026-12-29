@@ -31,6 +31,7 @@ pub mod native_logs;
 pub mod notify;
 pub mod platform;
 mod portability;
+mod preview;
 pub mod proxy;
 pub mod release;
 pub mod resources;

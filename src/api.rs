@@ -444,6 +444,18 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
     );
     r.add(
         "POST",
+        "/api/v1/apps/{id}/preview",
+        &[Host],
+        post(crate::preview::start).with_state(p.clone()),
+    );
+    r.add(
+        "DELETE",
+        "/api/v1/apps/{id}/preview",
+        &[Host],
+        delete(crate::preview::stop).with_state(p.clone()),
+    );
+    r.add(
+        "POST",
         "/api/v1/apps/{id}/start",
         &[Host, App],
         post(start_app).with_state(p.clone()),
@@ -3102,7 +3114,11 @@ async fn list_apps(
         .map(|r| {
             let n = staged.get(&r.id).copied().unwrap_or(0);
             let pend = pending.remove(&r.id).unwrap_or(Value::Null);
-            p.app_json(r, settings.remove(&r.id).as_ref(), n, pend)
+            let mut app = p.app_json(r, settings.remove(&r.id).as_ref(), n, pend);
+            if matches!(caller, Caller::Host { .. }) {
+                p.include_preview(&r.id, &mut app);
+            }
+            app
         })
         .collect();
     Ok(ok(json!({"apps": apps})))
@@ -3110,12 +3126,17 @@ async fn list_apps(
 
 async fn get_app(
     State(p): State<Arc<Platform>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
-    p.load_app_json(&id)
+    let mut app = p
+        .load_app_json(&id)
         .await?
-        .map(ok)
-        .ok_or_else(ApiError::app_not_found)
+        .ok_or_else(ApiError::app_not_found)?;
+    if matches!(caller, Caller::Host { .. }) {
+        p.include_preview(&id, &mut app);
+    }
+    Ok(ok(app))
 }
 
 #[derive(serde::Deserialize)]
@@ -4530,6 +4551,7 @@ async fn apply_app_variables(
     // D11: a running worker restarts once, through the activation path, when an ordinary
     // variable changed; platform settings apply without a restart; dormant apps stay dormant.
     let outcome = if disabling {
+        rt.stop_preview().await;
         match p.stop_for_mode(&id, &rt).await {
             Ok(true) => Ok("stopped"),
             Ok(false) => Ok("dormant"),

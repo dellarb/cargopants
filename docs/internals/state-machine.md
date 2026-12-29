@@ -308,3 +308,11 @@ the app's operation lock and worker slot and stops its custom worker, so an
 in-flight activation, start, wake or recovery cannot leave one running. It
 blocks every subsequent custom launch, including recovery. The stored release and data remain. A stock activation is explicit.
 A failed disposable validation follows activation failure recovery.
+
+## Public preview lifecycle
+
+A host POST to `/apps/{id}/preview` starts one in-memory connector for an enabled,
+deployed app. Concurrent starts share its result. The URL becomes available after
+registration. Startup failure, connector exit, DELETE on that path, app stop, sleep,
+disable, deletion or gateway shutdown ends sharing. A new start requires another
+host action. The connector holds no worker lease and makes no change to app mode.

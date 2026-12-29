@@ -79,6 +79,12 @@ More install options in [the CLI docs](docs/cli.md).
 
 The first deploy asks for your server, app key and app.
 
+## Share a temporary preview
+
+On the Apps page, a host admin can choose **Share preview** on a deployed app, confirm
+public access, then **Copy** the HTTPS link. Choose **Stop sharing** to close it.
+[Cloudflare Quick Tunnel limits and controls](docs/addresses.md#public-previews) apply.
+
 ## Share access
 
 Keep your management key private. Give each agent an [app key](docs/keys.md) with only the permissions it

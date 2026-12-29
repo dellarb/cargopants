@@ -43,6 +43,7 @@ pub struct Config {
     /// D135: effective UUID grants for this gateway lifetime.
     /// D135: the server gate for custom PocketBase releases.
     pub custom_runtime: bool,
+    pub disable_cloudflare_preview: bool,
 }
 
 /// D122: the first-start key's old variable. Its value is never read.
@@ -84,6 +85,7 @@ pub const OPERATOR_VARS: &[&str] = &[
     RETIRED_KEY_VAR,
     "ISOLATION",
     "APPS_CUSTOM_RUNTIME",
+    "DISABLE_CLOUDFLARE_PREVIEW",
     "ENCRYPTION_KEY",
     "TRUSTED_PROXIES",
     "COOKIE_SECURE",
@@ -233,6 +235,11 @@ impl Config {
         };
         Ok(Config {
             custom_runtime,
+            disable_cloudflare_preview: match get("DISABLE_CLOUDFLARE_PREVIEW").as_deref() {
+                None | Some("false") => false,
+                Some("true") => true,
+                Some(_) => bail!("DISABLE_CLOUDFLARE_PREVIEW must be `true` or `false`"),
+            },
             data_dir,
             listen,
             management_listen,

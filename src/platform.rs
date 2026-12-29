@@ -284,6 +284,7 @@ pub struct AppRuntime {
     pub id: String,
     pub port: u16,
     pub worker: Mutex<Option<Worker>>,
+    pub(crate) preview: Mutex<Option<crate::preview::Preview>>,
     /// Keeps a worker port tied to this app until upstream requests have headers.
     pub upstream: tokio::sync::RwLock<()>,
     /// Per-app operation lock (D13): held by create-provisioning, deletion, and the
@@ -338,6 +339,7 @@ impl AppRuntime {
             id: id.into(),
             port,
             worker: Mutex::new(None),
+            preview: Mutex::new(None),
             upstream: tokio::sync::RwLock::new(()),
             op_lock: Arc::new(Mutex::new(())),
             pb_token: StdMutex::new(None),

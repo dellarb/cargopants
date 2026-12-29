@@ -1522,6 +1522,9 @@ impl Platform {
         worker: Worker,
         reason: &'static str,
     ) -> CapacityGuard {
+        if matches!(reason, "idle" | "scheduled" | "evicted") {
+            rt.stop_preview().await;
+        }
         let Worker {
             mut child,
             capacity,
@@ -1620,6 +1623,7 @@ impl Platform {
         let Ok(_op) = rt.op_lock.clone().try_lock_owned() else {
             return Err(self.busy(&route.id).await);
         };
+        rt.stop_preview().await;
         let mut slot = rt.worker.lock().await;
         if route.lifecycle == "deployed" && route.mode != Mode::Disabled {
             rt.manually_stopped.store(true, Ordering::Release);
@@ -2404,6 +2408,7 @@ impl Platform {
             .cloned()
             .collect();
         futures_util::future::join_all(runtimes.into_iter().map(|rt| async move {
+            rt.stop_preview().await;
             let mut slot = rt.worker.lock().await;
             if let Some(w) = slot.take() {
                 self.stop_worker(&rt, w, "shutdown").await;
@@ -2425,6 +2430,7 @@ impl Platform {
             None => None,
         };
         if let Some(rt) = &rt {
+            rt.stop_preview().await;
             let worker = rt.worker.lock().await.take();
             if let Some(w) = worker {
                 self.stop_worker(rt, w, "deleted").await;

@@ -1270,11 +1270,58 @@
     return st && st.mode === "disabled" ? acts.enable : acts.disable;
   }
 
+  function previewControls(app, refresh) {
+    var box = el("span", { class: "preview-controls" });
+    if (!isHostCaller() || app.preview_url === undefined || !api.canOpen(app.state)) return box;
+    var url = app.preview_url;
+    var path = "/api/v1/apps/" + encodeURIComponent(app.id) + "/preview";
+    function external(href, text) {
+      return el("a", { href: href, target: "_blank", rel: "noopener noreferrer" }, text);
+    }
+    if (url) {
+      var link = external(url, url);
+      var copy = el("button", { type: "button", class: "button small ghost" }, "Copy");
+      copy.addEventListener("click", async function () {
+        if (await copyToClipboard(url, link)) toast("success", "Preview link copied.");
+        else toast("error", "Select the preview link and copy it manually.");
+      });
+      box.append(link, copy);
+    }
+    var action = el("button", { type: "button", class: "button small ghost" }, url ? "Stop sharing" : "Share preview");
+    action.addEventListener("click", async function () {
+      if (url) {
+        setBusy(action, true, "Stopping…");
+        try {
+          await transport.request(path, { method: "DELETE" });
+          refresh();
+        } catch (err) {
+          toast("error", err.message || "Could not stop sharing.");
+          setBusy(action, false);
+        }
+        return;
+      }
+      var started = await confirmDialog({
+        title: "Share " + app.id + " publicly?",
+        body: el("p", null, "Anyone with the public HTTPS link can reach this app through Cloudflare. Temporary testing only. No server-sent events (SSE) or uptime guarantee. ",
+          external("https://www.cloudflare.com/website-terms/", "Cloudflare terms"), " · ",
+          external("https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/", "Quick Tunnel docs")),
+        confirmLabel: "Share preview",
+        action: function () { return transport.request(path, { method: "POST", body: {} }); },
+      });
+      if (started) refresh();
+    });
+    box.appendChild(action);
+    return box;
+  }
+
   function buildAppRow(id, refresh) {
     var href = "#/apps/" + encodeURIComponent(id);
     var host = el("span", { class: "mono app-host" });
     var hostLink = el("a", { class: "app-url", href: "#", target: "_blank", rel: "noopener noreferrer" });
     host.appendChild(hostLink);
+    var preview = el("span", null);
+    host.appendChild(preview);
+    var previewKey;
     var runtime = badge("", "dot");
     var status = el("span", { class: "app-status-detail" });
     var mode = el("span", null);
@@ -1330,6 +1377,11 @@
       var hostUrl = appUrl(app.hostname);
       if (hostLink.getAttribute("href") !== hostUrl) hostLink.setAttribute("href", hostUrl);
       updateText(hostLink, hostUrl);
+      var key = JSON.stringify([isHostCaller(), api.canOpen(st), app.preview_url !== undefined, app.preview_url]);
+      if (key !== previewKey) {
+        previewKey = key;
+        preview.replaceChildren(previewControls(app, refresh));
+      }
       if (openLink.getAttribute("href") !== hostUrl) openLink.setAttribute("href", hostUrl);
       openLink.hidden = !api.canOpen(st);
       updateAppStatus(st, runtime, status);
@@ -2280,6 +2332,7 @@
         open.href = appUrl(a.hostname);
         facts.appendChild(open);
         fact("Address", el("a", { class: "app-url", href: open.href, target: "_blank", rel: "noopener noreferrer" }, appUrl(a.hostname)));
+        facts.appendChild(previewControls(a, refreshHead));
       }
       fact("Active release",
         st.active_version ? el("span", { class: "mono" }, st.active_version) : el("span", { class: "muted" }, "None"));
