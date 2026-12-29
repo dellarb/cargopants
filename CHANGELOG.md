@@ -18,6 +18,8 @@ release tag.
   system user, outside that app's sandbox. It now has a user of its own, so on a host without
   Landlock app code cannot interfere with it. To avoid this on beta.3, set
   `DISABLE_CLOUDFLARE_PREVIEW=true` (D154).
+- **Restoring a disabled app ends its preview.** Restoring a backup taken while the app was disabled
+  left its public link open. It now closes, as it does when you disable the app.
 
 ## v0.1.0-beta.3
 

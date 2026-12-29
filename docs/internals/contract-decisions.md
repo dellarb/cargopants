@@ -622,6 +622,7 @@ uid and gid 60000. That identity belongs to no app and not to the gateway: the
 connector is a gateway helper with outbound network access and without the
 launcher's sandbox, so under an app's uid the app's code could reach into it (D49).
 It uses no worker credentials and leaves the worker’s egress policy unchanged.
+Restoring a backup of a disabled app ends sharing, as disabling it does.
 
 Each connector gets a loopback HTTP/1 gateway listener bound to the app UUID.
 Every request uses the current primary route for that UUID and the ordinary

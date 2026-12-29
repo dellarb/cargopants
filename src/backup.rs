@@ -2965,11 +2965,9 @@ impl Platform {
             );
         }
         // The restored configuration may have changed the app's mode.
-        let keep_restored = {
-            let restored = self.app_mode(id).await;
-            restored == crate::platform::Mode::AlwaysOn
-                || (restored == crate::platform::Mode::OnDemand && running)
-        };
+        let restored_mode = self.app_mode(id).await;
+        let keep_restored = restored_mode == crate::platform::Mode::AlwaysOn
+            || (restored_mode == crate::platform::Mode::OnDemand && running);
         let Some(capacity) = capacity else {
             // Keep the rollback tree and intent for recovery.
             release::remove_tree(&stage_dir).ok();
@@ -3000,6 +2998,10 @@ impl Platform {
                         self.stop_worker(&rt, w, "restore").await;
                     }
                     return Err(e);
+                }
+                // D154: disabling an app ends its sharing, whichever way it was disabled.
+                if restored_mode == crate::platform::Mode::Disabled {
+                    rt.stop_preview().await;
                 }
                 release::remove_tree(&old).ok();
                 release::remove_tree(&stage_dir).ok();

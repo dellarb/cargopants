@@ -108,6 +108,28 @@ class DashboardServing(unittest.TestCase):
             with self.assertRaises(ConnectionRefusedError):
                 http(port, "GET", "/", MGMT_HOST)
 
+    def test_every_way_of_disabling_an_app_ends_its_preview(self):
+        app = "/api/v1/apps/notes"
+        with Workdir() as root:
+            gw = self.deployed(root)
+
+            def post(path, body):
+                s, _, b = http(gw.port, "POST", app + path, MGMT_HOST, body, BOOTSTRAP, timeout=60)
+                self.assertIn(s, (200, 201), b)
+                return b
+
+            post("/preview", {})
+            post("/disable", {})
+            self.assertEqual(self.connectors(), [])
+            # A restore brings the archive's mode with it.
+            backup = post("/backups", {})
+            post("/enable", {})
+            post("/preview", {})
+            restored = post("/restores", {"id": backup["id"], "confirm": True})
+            self.assertEqual(restored["state"]["mode"], "disabled")
+            self.assertEqual(self.connectors(), [])
+            self.assertIsNone(gw.api("GET", app)[2]["preview_url"])
+
     def test_shell_and_assets_only_on_management_host(self):
         with Workdir() as root:
             gw = self.gateway(root)
