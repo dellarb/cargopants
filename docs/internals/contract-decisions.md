@@ -22,7 +22,7 @@ when an entire decision retires. Resolve conflicting rules in the affected recor
   [D43](#d43--the-client-address-stock-pocketbase-is-given-i12), [D132](#d132--compose-trusts-the-proxy-on-its-own-host-amends-d28)
 
 - [Keys, permissions and sessions](#keys-permissions-and-sessions)
-  [D139](#d139--a-first-run-with-nothing-to-configure-amends-d3-d45-d128), [D150](#d150--the-dashboard-flags-an-unset-management-hostname-extends-d139), [D151](#d151--base_domain-names-everything-extends-d51-d139-d150), [D3](#d3--first-key-and-the-lockout-rule), [D45](#d45--a-configured-management-key-applied-on-every-start), [D122](#d122--migrating-the-first-key-and-compose-setup)
+  [D139](#d139--a-first-run-with-nothing-to-configure-amends-d3-d45-d128), [D150](#d150--the-dashboard-flags-an-unset-management-hostname-extends-d139), [D151](#d151--base_domain-names-everything-extends-d51-d139-d150), [D152](#d152--temporary-lan-addresses-with-nothing-configured-extends-d51-d139-d151), [D3](#d3--first-key-and-the-lockout-rule), [D45](#d45--a-configured-management-key-applied-on-every-start), [D122](#d122--migrating-the-first-key-and-compose-setup)
   [D128](#d128--plain-http-cookie-default-a-hardened-compose-sets-cookie_securetrue), [D10](#d10--dashboard-sessions-csrf-and-tls), [D4](#d4--keys-format-storage-expiry-and-management-authority), [D5](#d5--scope-enforcement)
   [D127](#d127--trusted-app-keys), [D60](#d60--one-credential-for-an-explicit-set-of-apps), [D61](#d61--discovery-reports-a-single-app-keys-effective-permissions), [D64](#d64--app-set-keys-may-be-issued-app-management-duties)
   [D85](#d85--upload-and-deploy-are-independent), [D65](#d65--one-keys-token-can-be-rotated-in-place-and-a-revoke-can-rotate), [D67](#d67--a-live-keys-settings-can-be-edited-in-place-without-a-new-token), [D63](#d63--a-dead-key-row-can-be-deleted-and-the-dashboard-keeps-stubs-out-of-the-way)
@@ -595,6 +595,22 @@ sign-in. An app made before a base was set used to keep the wrong primary name.
   means the management hostname.
 - **Local default.** With neither set, apps are `<id>.localhost` beside `cargopants.localhost`. That base is
   not stored, so setting an address later starts clean.
+
+### D152 — Temporary LAN addresses with nothing configured (extends D51, D139, D151)
+
+- **Automatic mode** is: no `BASE_DOMAIN`, `MANAGEMENT_HOST` or `MANAGEMENT_LISTEN`, `COOKIE_SECURE` not
+  `true`, and no stored `base_domain`. Anything else behaves exactly as before.
+- **Dashboard.** In automatic mode `localhost` and loopback or RFC 1918 IPv4 literals in `Host` are also
+  the dashboard. DNS cannot rebind a literal, so no outsider's name is admitted. A cookie write's `Origin`
+  must name the same host the request did; cookies stay host-only and CSRF is unchanged.
+- **Inference.** `GET /api/v1/host/settings` by a session (not a bearer key) at a private IPv4 `Host`
+  stores `lan_base` = `<a-b-c-d>.sslip.io`. No body, forwarded header or anonymous request sets it.
+- **Routing.** Each `<label>.localhost` name also answers as `<label>.<lan_base>`; stored names, primaries
+  and `base_domain` are untouched, a stored name wins, and it survives restarts. The dashboard shows the
+  temporary links, with its own port, only while open at that address.
+- **Scoped keys** cannot claim any `*.<private-ip>.sslip.io` name (D92).
+- **No lockout.** The IP dashboard never depends on DNS. Storing a base ends automatic mode, so doing it
+  from a LAN IP or loopback name is `409 temporary_address`.
 
 ### D3 — First key and the lockout rule
 

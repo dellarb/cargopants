@@ -118,6 +118,7 @@ async fn serve(cfg: Config) -> Result<()> {
     if let Some((l, _)) = &management {
         println!("management_ready={}", l.local_addr()?);
     }
+    eprintln!("{}", startup::address_notice(&p));
     p.hostlog.event(
         platform_gateway::hostlog::STARTED,
         platform_gateway::logs::Level::Info,

@@ -1125,9 +1125,14 @@ async fn resolve_session(
             .unwrap_or("");
         let origin_ok = match headers.get(header::ORIGIN) {
             None => true,
-            Some(o) => o
-                .to_str()
-                .is_ok_and(|o| sessions::origin_ok(o, &p.cfg.management_host, p.cfg.cookie_secure)),
+            // D152: the origin must be the dashboard name this request was addressed to.
+            Some(o) => o.to_str().is_ok_and(|o| {
+                let host = crate::proxy::parse_host(headers)
+                    .ok()
+                    .filter(|h| p.is_management_host(h))
+                    .unwrap_or_else(|| p.cfg.management_host.clone());
+                sessions::origin_ok(o, &host, p.cfg.cookie_secure)
+            }),
         };
         if !sessions::ct_eq(sent, &csrf) || !origin_ok {
             return Err(ApiError::new(
@@ -1341,17 +1346,44 @@ fn settings_json(s: &db::HostSettings, custom_gate: bool, cfg: &crate::config::C
     })
 }
 
-async fn get_host_settings(State(p): State<Arc<Platform>>) -> Result<Response, ApiError> {
-    Ok(ok(settings_json(
-        &p.db.run(|c| db::host_settings(c)).await?,
-        p.custom_gate(),
-        &p.cfg,
-    )))
+/// D152: a signed-in dashboard (session cookie, not a bearer key) read at a private IPv4
+/// address makes that address the temporary app base. The browser's `Host` is its
+/// `window.location.hostname`; nothing else (no body, no forwarded header) is read.
+async fn get_host_settings(
+    State(p): State<Arc<Platform>>,
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let s = p.db.run(|c| db::host_settings(c)).await?;
+    let session = caller.key_id().is_some() && !headers.contains_key(header::AUTHORIZATION);
+    let seen = crate::proxy::parse_host(&headers)
+        .ok()
+        .and_then(|h| crate::config::private_ipv4(&h))
+        .map(crate::config::lan_base);
+    let policy = p.unknown_hosts.read().expect("unknown hosts").clone();
+    if session
+        && policy.automatic
+        && let Some(base) = seen
+        && policy.lan_base.as_ref() != Some(&base)
+    {
+        p.db.run(move |c| db::set_lan_base(c, &base)).await?;
+        p.reload_routes().await?;
+    }
+    let lan_base = p
+        .unknown_hosts
+        .read()
+        .expect("unknown hosts")
+        .lan_base
+        .clone();
+    let mut body = settings_json(&s, p.custom_gate(), &p.cfg);
+    body["lan_base"] = json!(lan_base);
+    Ok(ok(body))
 }
 
 async fn patch_host_settings(
     State(p): State<Arc<Platform>>,
     Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
     JsonBody(body): JsonBody<Map<String, Value>>,
 ) -> Result<Response, ApiError> {
     if body.is_empty() {
@@ -1470,6 +1502,21 @@ async fn patch_host_settings(
                         ));
                     }
                 });
+                // D152: a stored base ends automatic mode, and with it the address this
+                // request came in on; refuse rather than lock the caller out.
+                if matches!(patch.base_domain, Some(Some(_)))
+                    && crate::proxy::parse_host(&headers)
+                        .is_ok_and(|h| h != p.cfg.management_host && p.is_management_host(&h))
+                {
+                    return Err(ApiError::new(
+                        StatusCode::CONFLICT,
+                        "temporary_address",
+                        format!(
+                            "a base domain would stop the dashboard answering at this address; set BASE_DOMAIN in the environment, or change it from {}",
+                            p.cfg.management_host
+                        ),
+                    ));
+                }
                 // D151: the variable would undo any other value at the next start.
                 if p.cfg.base_domain.is_some()
                     && patch.base_domain != Some(p.cfg.base_domain.clone())

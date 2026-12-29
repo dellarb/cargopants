@@ -184,7 +184,14 @@ pub fn attach(router: Router) -> Router {
         )
         .route(
             DASHBOARD_CONFIG_SCRIPT_PATH,
-            get(|| async { asset("text/javascript; charset=utf-8", CONFIG_JS) }),
+            get(|| async {
+                // D152: the one link built from the product's name.
+                let script = format!(
+                    "{CONFIG_JS}window.DASHBOARD_CONFIG.installDocs = \"{}\";\n",
+                    crate::naming::INSTALL_DOCS_URL
+                );
+                asset_bytes("text/javascript; charset=utf-8", script.into())
+            }),
         )
         .route(
             DASHBOARD_STYLE_PATH,

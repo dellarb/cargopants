@@ -18,7 +18,7 @@ These go in `.env`, beside `compose.yaml`.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `BASE_DOMAIN` | `localhost`, this machine only | Your domain, such as `mydomain.com`. Apps are at `app1.mydomain.com` and the dashboard at `cargopants.mydomain.com` |
+| `BASE_DOMAIN` | `localhost`, plus [temporary LAN addresses](addresses.md#try-it-on-your-lan) | Your domain, such as `mydomain.com`. Apps are at `app1.mydomain.com` and the dashboard at `cargopants.mydomain.com` |
 | `MANAGEMENT_HOST` | `cargopants.` and your base domain | A different address for the dashboard |
 | `MANAGEMENT_KEY` | Made for you, shown once in the log | Your own sign-in key, 32 to 256 characters without spaces. Changing it [replaces the old one](keys.md#change-the-management-key) |
 | `ENCRYPTION_KEY` | Made for you, in `data/platform.key` | Protects stored secrets. [Leave it alone](keys.md#the-encryption-key) unless you keep keys elsewhere |

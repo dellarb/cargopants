@@ -564,6 +564,10 @@ pub struct UnknownHosts {
     pub app_base: String,
     pub app_url: Option<String>,
     pub host_url: Option<String>,
+    /// D152: automatic mode is in effect, so LAN IP literals name the dashboard.
+    pub automatic: bool,
+    /// D152: the temporary app base, only in automatic mode.
+    pub lan_base: Option<String>,
 }
 
 impl UnknownHosts {
@@ -572,6 +576,8 @@ impl UnknownHosts {
             app_base: db::effective_base(host.base_domain.as_deref(), management_host).to_string(),
             app_url: host.unknown_app_redirect_url.clone(),
             host_url: host.unknown_host_redirect_url.clone(),
+            automatic: false,
+            lan_base: None,
         }
     }
 
@@ -589,9 +595,8 @@ impl UnknownHosts {
     /// The redirect target for an unrouted `host`, if one is configured: the app URL for a
     /// name under the app base, the host URL for anything else.
     pub fn redirect_for(&self, host: &str) -> Option<&str> {
-        let under_base = host
-            .strip_suffix(self.app_base.as_str())
-            .is_some_and(|p| p.ends_with('.'));
+        let under = |base: &str| host.strip_suffix(base).is_some_and(|p| p.ends_with('.'));
+        let under_base = under(&self.app_base) || self.lan_base.as_deref().is_some_and(under);
         if under_base {
             &self.app_url
         } else {
@@ -631,16 +636,20 @@ impl Platform {
     /// an older snapshot can never overwrite a newer one. Call after every committed change.
     pub async fn reload_routes(&self) -> Result<(), ApiError> {
         let _guard = self.reload_lock.lock().await;
-        let (apps, settings, host) = self
+        let (apps, settings, host, lan_base) = self
             .db
             .run(|c| {
                 Ok::<_, rusqlite::Error>((
                     db::list_apps(c)?,
                     db::all_platform_settings(c)?,
                     db::host_settings(c)?,
+                    db::lan_base(c)?,
                 ))
             })
             .await?;
+        let automatic = self.cfg.automatic_addresses() && host.base_domain.is_none();
+        let lan_base = lan_base.filter(|_| automatic);
+        let mut aliases = Vec::new();
         let mut table: Routes = HashMap::new();
         for app in apps {
             let rt = self.runtime_for(&app.id, app.port);
@@ -685,8 +694,19 @@ impl Platform {
                 runtime: rt,
             });
             for name in names {
+                // D152: every `<label>.localhost` name also answers under the LAN base.
+                if let Some(base) = &lan_base
+                    && let Some(label) = name.strip_suffix(".localhost")
+                    && !label.contains('.')
+                {
+                    aliases.push((format!("{label}.{base}"), route.clone()));
+                }
                 table.insert(name, route.clone());
             }
+        }
+        // D152: a stored name always wins over a temporary one.
+        for (name, route) in aliases {
+            table.entry(name).or_insert(route);
         }
         self.capacity
             .max
@@ -699,8 +719,11 @@ impl Platform {
             .store(host.scheduled_jobs_may_sleep, Ordering::Release);
         *self.timezone.write().expect("timezone") =
             host.timezone.as_deref().and_then(crate::backup::zone);
-        *self.unknown_hosts.write().expect("unknown hosts") =
-            Arc::new(UnknownHosts::new(&host, &self.cfg.management_host));
+        *self.unknown_hosts.write().expect("unknown hosts") = Arc::new(UnknownHosts {
+            automatic,
+            lan_base,
+            ..UnknownHosts::new(&host, &self.cfg.management_host)
+        });
         let limits = &self.logs.limits;
         if limits.max_bytes.load(Ordering::Acquire) != host.log_max_bytes
             || limits.max_age_days.load(Ordering::Acquire) != host.log_max_age_days
@@ -722,10 +745,27 @@ impl Platform {
     /// D92: whether `host` (normalised) lies in the host's own hostname range: the
     /// effective app base and its subdomains, read live so a base change applies at once.
     pub fn in_host_range(&self, host: &str) -> bool {
-        self.unknown_hosts
-            .read()
-            .expect("unknown hosts")
-            .under_base(host)
+        let policy = self.unknown_hosts.read().expect("unknown hosts");
+        // D152: in automatic mode every private-address sslip.io range is the host's too,
+        // so a scoped key cannot claim an app's temporary name before or after it exists.
+        policy.under_base(host)
+            || (policy.automatic
+                && host.strip_suffix(".sslip.io").is_some_and(|rest| {
+                    let label = rest.rsplit('.').next().unwrap_or_default();
+                    crate::config::private_ipv4(&label.replace('-', ".")).is_some()
+                }))
+    }
+
+    /// D152: whether `host` (from `Host`) is a name of the dashboard: the configured one,
+    /// or in automatic mode this machine or a private IPv4 literal. A literal cannot be
+    /// rebound by DNS, so this admits no name an outsider controls.
+    pub fn is_management_host(&self, host: &str) -> bool {
+        host == self.cfg.management_host
+            || (self.unknown_hosts.read().expect("unknown hosts").automatic
+                && (host == "localhost"
+                    || host
+                        .parse::<std::net::Ipv4Addr>()
+                        .is_ok_and(|ip| ip.is_loopback() || ip.is_private())))
     }
 
     /// D53: the route an app answers on, for a route-level action that has no hostname in

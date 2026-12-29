@@ -166,7 +166,7 @@ async fn dispatch(State(d): State<Dispatch>, req: Request) -> Response {
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
-    let is_management = host == d.p.cfg.management_host;
+    let is_management = d.p.is_management_host(&host);
     if req.headers().contains_key(header::UPGRADE)
         && (is_management || d.management_only || !proxy::websocket::valid_request(&req))
     {

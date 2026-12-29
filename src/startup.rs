@@ -399,7 +399,7 @@ pub fn first_run_banner(cfg: &Config, token: &str) -> String {
          Open:    {url}\n    Sign in: {token}\n\n  \
          This key is shown once. Keep it somewhere safer than your pocket.\n",
         product = naming::PRODUCT_NAME,
-        url = management_url(cfg),
+        url = open_at(cfg),
     )
 }
 
@@ -411,6 +411,50 @@ fn management_url(cfg: &Config) -> String {
     }
     let port = cfg.management_listen.unwrap_or(cfg.listen).port();
     format!("http://{}:{port}/", cfg.management_host)
+}
+
+/// What a start may tell the operator to open. With nothing configured it is the local
+/// default; a configured name's public scheme and port belong to the proxy in front, except
+/// that `COOKIE_SECURE` says it is HTTPS.
+fn open_at(cfg: &Config) -> String {
+    if cfg.management_host_defaulted {
+        let port = cfg.management_listen.unwrap_or(cfg.listen).port();
+        format!("http://{}:{port}/", cfg.management_host)
+    } else if cfg.cookie_secure {
+        format!("https://{}/", cfg.management_host)
+    } else {
+        format!(
+            "{} (scheme and port as your proxy or published port serve it)",
+            cfg.management_host
+        )
+    }
+}
+
+/// D152: printed at every start.
+pub fn address_notice(p: &Platform) -> String {
+    let cfg = &p.cfg;
+    let url = open_at(cfg);
+    if !cfg.management_host_defaulted {
+        return format!("Management address: {url}");
+    }
+    let policy = p.unknown_hosts.read().expect("unknown hosts").clone();
+    let lan = match &policy.lan_base {
+        Some(base) => {
+            let ip = base.trim_end_matches(".sslip.io").replace('-', ".");
+            format!(" Last used from the LAN at {ip} (same published port).")
+        }
+        None if policy.automatic => {
+            " From another device on your LAN, open the server's IP address at the published port."
+                .into()
+        }
+        None => String::new(),
+    };
+    let var = crate::config::var_name("BASE_DOMAIN");
+    format!(
+        "Management address: {url} on this machine (use your published port if it differs).{lan}\n\
+         warning: {var} is not set. For permanent hosting, set {var} in your Compose environment \
+         (for example apps.example.com) and point the wildcard *.apps.example.com at an HTTPS reverse proxy."
+    )
 }
 
 pub fn production_provisioner() -> Arc<dyn Provision> {

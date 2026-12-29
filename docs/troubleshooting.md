@@ -7,7 +7,8 @@ Start with the log: `docker compose logs`.
 **I lost the sign-in key.** [Set a new one](keys.md#change-the-management-key) in `.env`.
 
 **`cargopants.localhost` doesn't open.** It only works on the machine that runs Docker. From another
-computer, use `ssh -L 8080:localhost:8080 you@server`. If your browser doesn't know `.localhost` names,
+computer, open `http://<server IP>:8080` ([LAN addresses](addresses.md#try-it-on-your-lan)) or use
+`ssh -L 8080:localhost:8080 you@server`. If your browser doesn't know `.localhost` names,
 use Chrome, Edge or Firefox, or add them to your hosts file, one for the dashboard and one per app:
 
 ```text
@@ -15,12 +16,12 @@ use Chrome, Edge or Firefox, or add them to your hosts file, one for the dashboa
 ```
 
 **"No pocket by that name".** The request arrived, but its name matches no app and isn't
-the dashboard's address. Opening the server by its IP address does this. Check the name, the
+the dashboard's address. Once an address is configured, opening the server by its IP does this. Check the name, the
 [base domain](addresses.md#check-it), and that your proxy keeps the original `Host` header.
 
-**"Local-only address".** You're on the default address, which only works on the machine itself. That's
-fine for a trial. To reach it from other devices, set `BASE_DOMAIN` in `.env` to [a domain of your
-own](addresses.md), or to a hostname that points at this server for LAN testing.
+**"Local-only address" or "Temporary LAN app addresses".** No domain is configured. That's fine for a
+trial ([LAN addresses](addresses.md#try-it-on-your-lan)). For real use, set `BASE_DOMAIN` to
+[a domain of your own](addresses.md) behind HTTPS.
 
 **I sign in and land back at the sign-in page.** `COOKIE_SECURE` is `true` but the page is plain HTTP.
 Use HTTPS, or the quick start's Compose file for a trial.

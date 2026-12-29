@@ -31,6 +31,22 @@ certificate.
 The supplied `compose.yaml` only accepts a proxy on the same machine. If yours runs elsewhere, read the
 [proxy page](proxy.md#a-proxy-on-another-machine) before you start.
 
+## Try it on your LAN
+
+With no domain configured you don't need to set anything. Open `http://<server IP>:8080` (your published
+port) and sign in. An app called `app1` is then linked at `http://app1.192-168-1-20.sslip.io:8080` for a
+server at `192.168.1.20`.
+
+- The addresses are temporary and plain HTTP: use a trusted network only. They follow the IP you last
+  signed in from, so they change if the server's address does. Your apps' saved names don't change, and
+  PocketBase's Application URL is not set to them.
+- They rely on [sslip.io](https://sslip.io) wildcard DNS. If links don't open, your router or DNS resolver
+  is probably filtering private addresses. The dashboard at the IP address keeps working.
+- Private IPv4 addresses only (`10.x`, `172.16-31.x`, `192.168.x`). This stops as soon as you set
+  `BASE_DOMAIN`, `MANAGEMENT_HOST`, `MANAGEMENT_LISTEN`, `COOKIE_SECURE=true` or **Base domain**.
+  The supplied `compose.yaml` sets `COOKIE_SECURE=true` and listens on this machine only, so it isn't
+  available there.
+
 ## One wildcard
 
 A wildcard is one DNS record and one certificate that cover every name at that level. The dashboard and apps

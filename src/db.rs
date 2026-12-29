@@ -1756,6 +1756,23 @@ impl From<rusqlite::Error> for SettingsError {
     }
 }
 
+/// D152: the LAN base last seen by a signed-in dashboard visit. Not `base_domain`: it names
+/// no stored hostname and is ignored as soon as an address is configured.
+pub fn lan_base(c: &Connection) -> rusqlite::Result<Option<String>> {
+    c.query_row(
+        "SELECT value FROM host_settings WHERE name = 'lan_base'",
+        [],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+pub fn set_lan_base(c: &mut Connection, base: &str) -> rusqlite::Result<()> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    put_setting(&tx, "lan_base", Some(base))?;
+    tx.commit()
+}
+
 /// D51: re-derive every app's generated hostname in one transaction; commit all or nothing.
 pub fn update_host_settings(
     c: &mut Connection,

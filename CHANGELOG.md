@@ -696,6 +696,8 @@ release tag.
   per-app opt-in; no app is enrolled and no key has these switches unless
   a host configures it. Unreleased pending an independent review and operator
   go; the native dashboard handoff is not provided.
+- LAN first run (D152). With nothing configured, open the server's private IP: the dashboard works there
+  and links apps at temporary `sslip.io` addresses. Every start logs the management address.
 - Automatic app hostnames (D51). The app ID is the routing name:
   every app routes `<app-id>.<app base>` (the management hostname is the base
   unless an app base is set) plus optional custom FQDNs, all at once, with one

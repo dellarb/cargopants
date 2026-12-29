@@ -263,6 +263,7 @@ paths:
         `reason` of `owned_by_app`, `management_host`, `hostname_limit` or `invalid_hostname`,
         and `owner`); nothing is changed and every current route is kept.
         While `BASE_DOMAIN` is set, any other `base_domain` is `409 supplied_base_domain` (D151).
+        In automatic mode a non-null `base_domain` sent to a LAN IP or loopback `Host` is `409 temporary_address` (D152).
         Null unsets the app base. Null `max_active_workers` unsets the worker cap (D54):
         no platform-imposed worker limit until a cap is set again.
       x-status: implemented
@@ -4002,6 +4003,7 @@ components:
         base_domain: {type: [string, "null"], description: "The optional app base (D51), from `BASE_DOMAIN` at each start when that is set (D151). When null see `app_base`."}
         app_base: {type: string, readOnly: true, description: "D151: the base app names hang off now: `base_domain`, else the management hostname, or `localhost` on the local default host. Read-only."}
         base_domain_supplied: {type: boolean, readOnly: true, description: "D151: true when `BASE_DOMAIN` is set, so `base_domain` can only be changed there. Read-only, from the process environment."}
+        lan_base: {type: [string, "null"], readOnly: true, description: "D152: the temporary LAN app base (`192-168-1-20.sslip.io`), else null. Only in automatic mode: no `BASE_DOMAIN`, `MANAGEMENT_HOST`, `MANAGEMENT_LISTEN`, `COOKIE_SECURE=true` or stored `base_domain`. A signed-in session reading these settings at a private IPv4 `Host` sets it; on the response to a `GET` only."}
         max_active_workers: {type: [integer, "null"], minimum: 1, maximum: 256, description: "Explicit worker cap (admission, D30). Null (the default when never configured, D54): no platform-imposed worker limit; container and host resources still constrain workers. A configured cap that is saturated can make a scheduled wake miss (no replay)."}
         storage_floor_bytes: {type: integer, minimum: 0, description: "Free bytes uploads, activation and portability operations must leave (D32); default 256 MiB, 0 disables."}
         request_body_max_bytes: {type: integer, minimum: 1048576, maximum: 1073741824, description: "Largest request body an app accepts, such as an upload (D90); default 128 MiB. Applies live. Requests whose declared or streamed body exceed it answer `413 payload_too_large`."}

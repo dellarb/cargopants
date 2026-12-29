@@ -25,6 +25,8 @@
     // D150: GET /api/v1/host/settings answers for a host key; null until it does.
     hostDefaulted: null,
     managementHost: null,
+    // D152: the temporary LAN app base, set only while this page is on that LAN address.
+    lanBase: null,
     // Set by the Releases tab while it is on screen: uploads a dropped set of files.
     dropUpload: null,
   };
@@ -784,15 +786,22 @@
    * plain-HTTP trial serves apps on the dashboard's own port, so that port is kept; an
    * HTTPS proxy answers for apps on the standard one. */
   function appUrl(hostname) {
+    hostname = shownHost(hostname);
     if (location.protocol !== "http:") return "https://" + hostname + "/";
     return "http://" + hostname + (location.port ? ":" + location.port : "") + "/";
+  }
+
+  /* D152: on a LAN address, `<id>.localhost` names are shown and linked under the LAN base.
+   * Stored names are not changed. */
+  function shownHost(hostname) {
+    return state.lanBase ? String(hostname).replace(/^([^.]+)\.localhost$/, "$1." + state.lanBase) : hostname;
   }
 
   function appHostnameLink(hostname, className) {
     return el("a", {
       href: appUrl(hostname), target: "_blank", rel: "noopener noreferrer",
       class: className || "app-url",
-    }, hostname);
+    }, shownHost(hostname));
   }
 
   /* D110: an app without managed access keeps its sections on screen with their controls
@@ -875,10 +884,14 @@
       if (!state.authenticated) return;
       state.hostDefaulted = !!settings.management_host_defaulted;
       state.managementHost = settings.management_host || null;
+      var here = /^\d+\.\d+\.\d+\.\d+$/.test(location.hostname) ? location.hostname.replace(/\./g, "-") + ".sslip.io" : null;
+      state.lanBase = here && settings.lan_base === here ? here : null;
     } catch (err) {
       return; // a failed read (e.g. an app key) leaves no banner
     }
     renderHostBanner();
+    // Views drawn before the answer arrived still show the `.localhost` names.
+    if (state.lanBase) renderRoute();
   }
 
   function renderHostBanner() {
@@ -887,8 +900,13 @@
     while (slot.firstChild) slot.removeChild(slot.firstChild);
     if (!state.authenticated || !state.hostDefaulted) return;
     var host = state.managementHost || location.hostname;
-    slot.appendChild(alertBox("info", "Local-only address",
-      "This only opens on this machine, at " + host + ". To use it from other devices, set BASE_DOMAIN for LAN testing or an HTTPS reverse proxy, then restart."));
+    var permanent = "For permanent HTTPS hosting, set BASE_DOMAIN in your Compose environment to a subdomain you choose (for example apps.example.com) and point *.apps.example.com at an HTTPS reverse proxy. ";
+    var docs = el("a", { href: config.installDocs, target: "_blank", rel: "noopener noreferrer" }, "Install guide");
+    var text = state.lanBase
+      ? "App links under " + state.lanBase + " are temporary and rely on wildcard DNS. If they do not open, your network may be filtering it; this page keeps working at " + location.hostname + ". "
+      : "No public address is set; this machine can use " + host + ". ";
+    slot.appendChild(alertBox("info", state.lanBase ? "Temporary LAN app addresses" : "Local-only address",
+      el("span", null, text + permanent, docs)));
   }
 
   /* D84: the image's PocketBase catalogue (oldest first) and the default for new apps. */
@@ -924,6 +942,7 @@
     state.caller = null;
     state.hostDefaulted = null;
     state.managementHost = null;
+    state.lanBase = null;
     updateShell();
     // Avoid a hashchange rerender that would immediately erase a logout warning.
     if (location.hash !== "#/apps" && location.hash !== "") history.replaceState(null, "", "#/apps");
@@ -1305,7 +1324,7 @@
       var res = fresh && st.runtime === "running" && app.resources ? app.resources : {};
       var hostUrl = appUrl(app.hostname);
       if (hostLink.getAttribute("href") !== hostUrl) hostLink.setAttribute("href", hostUrl);
-      updateText(hostLink, app.hostname);
+      updateText(hostLink, shownHost(app.hostname));
       updateAppStatus(st, runtime, status);
       updateText(mode, st.mode);
       updateText(release, st.active_version || "—");
@@ -1508,7 +1527,7 @@
         run(button, function () { return fillWithSample(app); });
       }));
     var dialog = openStep("What goes in " + app.id + "?", [
-      el("p", { class: "muted" }, "It's ready at ", el("span", { class: "mono" }, app.hostname), "."),
+      el("p", { class: "muted" }, "It's ready at ", el("span", { class: "mono" }, shownHost(app.hostname)), "."),
       cards, alertSlot, el("div", { class: "modal-actions" }, later),
     ], function () { goToApp(app.id); });
   }

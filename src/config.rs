@@ -5,7 +5,7 @@
 use crate::validate;
 use anyhow::{Result, bail, ensure};
 use std::ffi::OsString;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,7 +94,23 @@ pub fn var_name(name: &str) -> String {
     name.to_string()
 }
 
+/// D152: the RFC 1918 address a host name literally is, else `None`.
+pub fn private_ipv4(host: &str) -> Option<Ipv4Addr> {
+    host.parse().ok().filter(Ipv4Addr::is_private)
+}
+
+/// D152: the temporary app base for a LAN address (wildcard DNS by sslip.io).
+pub fn lan_base(ip: Ipv4Addr) -> String {
+    format!("{}.sslip.io", ip.to_string().replace('.', "-"))
+}
+
 impl Config {
+    /// D152: nothing about the address was configured, and this is a plain-HTTP, one-port
+    /// install. A stored base domain (read live) also turns automatic mode off.
+    pub fn automatic_addresses(&self) -> bool {
+        self.management_host_defaulted && !self.cookie_secure && self.management_listen.is_none()
+    }
+
     pub fn from_env() -> Result<Config> {
         Self::from_os_pairs(std::env::vars_os())
     }

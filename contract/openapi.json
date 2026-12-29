@@ -325,7 +325,7 @@
         ],
         "operationId": "updateHostSettings",
         "summary": "Atomically update host settings (app-base moves per D51).",
-        "description": "`base_domain` (the optional app base, D51), `max_active_workers`,\nand `application_defaults` (D109) configure host behavior. The latter\nis snapshotted only when a new app is created; later edits never change\nexisting app variables or imported/restored app configuration.\n`storage_floor_bytes` (D32), `request_body_max_bytes` (D90), the log bounds `log_max_bytes` /\n`log_max_age_days` (D31), `scheduled_jobs_may_sleep` (D36) and the two\nunknown-host redirect URLs (D88) are\nimplemented; they apply to every app and take effect immediately\nwithout restarting the gateway. A new app base derives every app's generated\nhostname again, `<app-id>.<app base>`; with no base set the\nmanagement hostname is the base. The old generated names keep routing\nas `retained`. A base that would derive a name that is invalid, the\nmanagement hostname, already routed to another app, or a seventeenth\ndistinct name for the app is\n`409 hostname_conflict` with `details.conflicts` (`app`, `hostname`,\n`reason` of `owned_by_app`, `management_host`, `hostname_limit` or `invalid_hostname`,\nand `owner`); nothing is changed and every current route is kept.\nWhile `BASE_DOMAIN` is set, any other `base_domain` is `409 supplied_base_domain` (D151).\nNull unsets the app base. Null `max_active_workers` unsets the worker cap (D54):\nno platform-imposed worker limit until a cap is set again.\n",
+        "description": "`base_domain` (the optional app base, D51), `max_active_workers`,\nand `application_defaults` (D109) configure host behavior. The latter\nis snapshotted only when a new app is created; later edits never change\nexisting app variables or imported/restored app configuration.\n`storage_floor_bytes` (D32), `request_body_max_bytes` (D90), the log bounds `log_max_bytes` /\n`log_max_age_days` (D31), `scheduled_jobs_may_sleep` (D36) and the two\nunknown-host redirect URLs (D88) are\nimplemented; they apply to every app and take effect immediately\nwithout restarting the gateway. A new app base derives every app's generated\nhostname again, `<app-id>.<app base>`; with no base set the\nmanagement hostname is the base. The old generated names keep routing\nas `retained`. A base that would derive a name that is invalid, the\nmanagement hostname, already routed to another app, or a seventeenth\ndistinct name for the app is\n`409 hostname_conflict` with `details.conflicts` (`app`, `hostname`,\n`reason` of `owned_by_app`, `management_host`, `hostname_limit` or `invalid_hostname`,\nand `owner`); nothing is changed and every current route is kept.\nWhile `BASE_DOMAIN` is set, any other `base_domain` is `409 supplied_base_domain` (D151).\nIn automatic mode a non-null `base_domain` sent to a LAN IP or loopback `Host` is `409 temporary_address` (D152).\nNull unsets the app base. Null `max_active_workers` unsets the worker cap (D54):\nno platform-imposed worker limit until a cap is set again.\n",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
@@ -7981,6 +7981,14 @@
             "type": "boolean",
             "readOnly": true,
             "description": "D151: true when `BASE_DOMAIN` is set, so `base_domain` can only be changed there. Read-only, from the process environment."
+          },
+          "lan_base": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "readOnly": true,
+            "description": "D152: the temporary LAN app base (`192-168-1-20.sslip.io`), else null. Only in automatic mode: no `BASE_DOMAIN`, `MANAGEMENT_HOST`, `MANAGEMENT_LISTEN`, `COOKIE_SECURE=true` or stored `base_domain`. A signed-in session reading these settings at a private IPv4 `Host` sets it; on the response to a `GET` only."
           },
           "max_active_workers": {
             "type": [

@@ -31,6 +31,12 @@ pub const DEFAULT_MANAGEMENT_LABEL: &str = "cargopants";
 /// D139/D151: with neither address set, the platform answers on the machine it runs on.
 pub const DEFAULT_MANAGEMENT_HOST: &str = concat!("cargopants", ".localhost");
 pub const DEFAULT_APP_BASE: &str = "localhost";
+/// D152: the install guide the dashboard's LAN banner links to.
+pub const INSTALL_DOCS_URL: &str = concat!(
+    "https://github.com/dellarb/",
+    "cargopants",
+    "/blob/main/docs/install.md"
+);
 pub const SKILL_NAME: &str = "pocketbase-hosting";
 
 // Names fixed by the spec (not product-derived).

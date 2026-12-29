@@ -43,6 +43,7 @@ platform*, so agents need no product name.
 | `ADMIN_GRANT_COOKIE_SECURE` | `__Host-cargopants_admin_grant` | Native-admin grant cookie on an app hostname (secure mode) | D76 |
 | `ADMIN_GRANT_COOKIE_INSECURE` | `cargopants_admin_grant` | Native-admin grant cookie (plain-HTTP local mode) | D76 |
 | `DEFAULT_MANAGEMENT_LABEL` | `cargopants` | The dashboard's name under `BASE_DOMAIN` when `MANAGEMENT_HOST` is unset | D151 |
+| `INSTALL_DOCS_URL` | the repository's `docs/install.md` | Linked from the dashboard's LAN banner | D152 |
 | `DEFAULT_MANAGEMENT_HOST` / `DEFAULT_APP_BASE` | `cargopants.localhost` / `localhost` | Addresses when neither variable is set | D139, D151 |
 | `SKILL_NAME` | `pocketbase-hosting` | `name:` in `/SKILL.md` front matter (neutral, not product-derived) | Contract set |
 | `PLATFORM_DB_FILE` | `platform.db` | Platform DB under the data dir | Spec (fixed) |
