@@ -309,7 +309,7 @@ jobs:
           # --latest moves the repository's latest release only when the latest rule allows it;
           # --latest=false keeps a pre-release from taking over once a stable release exists.
           if [ "$LATEST" = "true" ]; then flag+=(--latest); else flag+=(--latest=false); fi
-          printf '%s\n\n%s\n\n%s\n' \
+          printf '%b\n\n%b\n\n%b\n' \
             "Container image: \`$IMAGE:$TAG\` (linux/amd64, linux/arm64). $status" \
             "Standalone CLI for Linux, macOS and Windows (x64 and ARM64): \`install.sh\`,\n\`install.ps1\` and the six binaries are attached to this release. Install with\n\`curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/install.sh | sh\`\n(Linux, macOS) or\n\`irm https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/install.ps1 | iex\`\n(PowerShell). See docs/cli.md." \
             "See CHANGELOG.md for the changes in this release." > notes.md
