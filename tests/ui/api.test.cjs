@@ -798,3 +798,16 @@ test("deleting an app names only the live keys that reach nothing else", () => {
   ];
   assert.deepEqual(api.keysDeletedWithApp(keys, "notes", Date.now()).map((k) => k.name), ["only", "single"]);
 });
+
+test("an app ID typed or pasted with invalid characters is filtered, not refused as a whole (D1)", () => {
+  // A pasted, dictated or autofilled "bad name" must become the valid ID, not an empty field.
+  assert.equal(api.appIdFilter("bad name"), "badname");
+  assert.equal(api.appIdFilter("Bad Name"), "adame");
+  assert.equal(api.appIdFilter("notes"), "notes");
+  assert.equal(api.appIdFilter("a".repeat(40)).length, 32);
+  assert.equal(api.appIdFilter(""), "");
+  assert.equal(api.appIdProblem("badname"), "");
+  assert.match(api.appIdProblem("ab--c"), /one hyphen at a time/);
+  assert.match(api.appIdProblem("ab"), /at least 3 characters/);
+  assert.match(api.appIdProblem(""), /3–32 lowercase letters/);
+});

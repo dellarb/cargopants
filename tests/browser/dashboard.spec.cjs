@@ -257,7 +257,7 @@ async function main() {
     assert.equal(c.sameSite, "Strict");
     assert.equal(c.path, "/");
     assert.equal(c.secure, secureExpected);
-    assert.ok(c.expires > Date.now() / 1000 && c.expires < Date.now() / 1000 + 8 * 3600 + 120, "cookie lifetime is the 8 h absolute limit");
+    assert.ok(c.expires > Date.now() / 1000 && c.expires < Date.now() / 1000 + 7 * 24 * 3600 + 120, "cookie lifetime is the 7 day absolute limit (D10)");
     assert.equal(cookies.length, 1, "no other cookies");
     const visible = await page.evaluate(() => document.cookie);
     assert.equal(visible.includes(cookieName), false, "script must not see the session cookie");

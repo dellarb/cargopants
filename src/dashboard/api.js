@@ -77,6 +77,24 @@
     });
   }
 
+  /* D1 App ID entry: strip characters the API rejects and cap the length, so a
+   * pasted, dictated or autofilled value like "bad name" becomes "badname"
+   * instead of being refused as a whole. */
+  function appIdFilter(text) {
+    return String(text || "").replace(/[^a-z0-9-]/g, "").slice(0, 32);
+  }
+
+  /* Why the typed App ID cannot be used, or "" when it is valid. */
+  function appIdProblem(id) {
+    if (!id) return "Use 3–32 lowercase letters, digits or hyphens. Start with a letter and end with a letter or digit.";
+    if (!/^[a-z]/.test(id)) return "Start with a lowercase letter.";
+    if (id.length < 3) return "Use at least 3 characters.";
+    if (id.length > 32) return "Use no more than 32 characters.";
+    if (!/^[a-z][a-z0-9-]*[a-z0-9]$/.test(id)) return "End with a lowercase letter or digit.";
+    if (id.slice(2, 4) === "--") return "Use only one hyphen at a time in positions 3–4.";
+    return "";
+  }
+
   function isAppCaller(info) {
     // D60: both app-key shapes are app-scoped; neither may become a host session.
     var type = info && info.caller && info.caller.scope && info.caller.scope.type;
@@ -1166,6 +1184,8 @@
     isHostCaller: isHostCaller,
     isAppCaller: isAppCaller,
     keysDeletedWithApp: keysDeletedWithApp,
+    appIdFilter: appIdFilter,
+    appIdProblem: appIdProblem,
     adminUiPolicyKind: adminUiPolicyKind,
     pocketBaseAdminLink: pocketBaseAdminLink,
     lifecycleActions: lifecycleActions,

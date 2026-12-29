@@ -12,7 +12,8 @@ kind = sys.argv[1]
 now = datetime.datetime.now(datetime.timezone.utc)
 stamp = lambda d: d.strftime("%Y-%m-%dT%H:%M:%SZ")
 if kind == "idle":
-    col, val = "last_seen_at", now - datetime.timedelta(minutes=31)
+    # D10: a session goes idle after 24 hours without activity. Age it past that.
+    col, val = "last_seen_at", now - datetime.timedelta(hours=25)
 elif kind == "absolute":
     col, val = "expires_at", now - datetime.timedelta(seconds=5)
 else:

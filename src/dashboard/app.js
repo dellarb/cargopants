@@ -1623,45 +1623,22 @@
     var appBase = location.hostname;
     var address = el("p", { class: "app-address mono", "aria-live": "polite" });
     var rejectedIdCharacter = false;
-    function appIdProblem(id) {
-      if (!id) return "Use 3–32 lowercase letters, digits or hyphens. Start with a letter and end with a letter or digit.";
-      if (!/^[a-z]/.test(id)) return "Start with a lowercase letter.";
-      if (id.length < 3) return "Use at least 3 characters.";
-      if (id.length > 32) return "Use no more than 32 characters.";
-      if (!/^[a-z][a-z0-9-]*[a-z0-9]$/.test(id)) return "End with a lowercase letter or digit.";
-      if (id.slice(2, 4) === "--") return "Use only one hyphen at a time in positions 3–4.";
-      return "";
-    }
     function showIdFeedback() {
-      var problem = appIdProblem(idInput.value);
+      var problem = api.appIdProblem(idInput.value);
       idFeedback.textContent = rejectedIdCharacter ? "Use lowercase letters, digits and hyphens only; the invalid character was removed." : (problem || "App ID is valid.");
       idFeedback.classList.toggle("is-valid", !problem && !rejectedIdCharacter);
       idInput.setAttribute("aria-invalid", problem && idInput.value ? "true" : "false");
     }
-    idInput.addEventListener("beforeinput", function (event) {
-      if (event.data && /[^a-z0-9-]/.test(event.data)) {
-        event.preventDefault();
-        rejectedIdCharacter = true;
-        showIdFeedback();
-      } else {
-        rejectedIdCharacter = false;
-      }
-    });
-    idInput.addEventListener("paste", function (event) {
-      var pasted = event.clipboardData && event.clipboardData.getData("text");
-      if (pasted && /[^a-z0-9-]/.test(pasted)) {
-        event.preventDefault();
-        rejectedIdCharacter = true;
-        showIdFeedback();
-      }
-    });
+    // Strip what the API will not take as it is entered, and say so. The filter
+    // runs on the resulting value (input), never by refusing the whole insertion:
+    // a pasted, dictated or autofilled "bad name" must become "badname", not empty.
     idInput.addEventListener("input", function () {
-      var filtered = idInput.value.replace(/[^a-z0-9-]/g, "").slice(0, 32);
-      if (filtered !== idInput.value) {
+      var filtered = api.appIdFilter(idInput.value);
+      rejectedIdCharacter = filtered !== idInput.value;
+      if (rejectedIdCharacter) {
         var cursor = Math.min(idInput.selectionStart || 0, filtered.length);
         idInput.value = filtered;
         idInput.setSelectionRange(cursor, cursor);
-        rejectedIdCharacter = true;
       }
       preview();
     });
@@ -1700,7 +1677,7 @@
       ],
       action: async function () {
         await hostDefaultsPromise;
-        if (appIdProblem(idInput.value)) {
+        if (api.appIdProblem(idInput.value)) {
           showIdFeedback();
           idInput.focus();
           return false;
