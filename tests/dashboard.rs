@@ -194,7 +194,7 @@ async fn dashboard_assets_cover_every_planned_flow_without_persisting_credential
     // D150: the unset-management-host banner hook and its settings field.
     for needle in [
         "management_host_defaulted",
-        "Local-only address",
+        "Local testing",
         "host-banner",
     ] {
         assert!(

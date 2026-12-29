@@ -240,7 +240,7 @@ async function main() {
     await page.locator('input[type="password"]').first().fill(hostKey);
     await page.getByRole("button", { name: "Sign in" }).click();
     await page.getByRole("heading", { name: "Apps" }).waitFor();
-    await page.locator("#caller-summary").filter({ hasText: "host key" }).waitFor();
+    await page.locator("#caller-summary").filter({ hasText: "Signed in" }).waitFor();
     assert.equal(await page.locator(".stats").count(), 0, "no summary strip on Apps home");
     assert.doesNotMatch(await page.locator("body").innerText(), /Running workers/);
     // D150: all lanes set MANAGEMENT_HOST, so the unset-host banner stays hidden.
@@ -270,7 +270,7 @@ async function main() {
   await step("reload resumes the session and writes still carry a valid CSRF token", async () => {
     await page.reload();
     await page.getByRole("heading", { name: "Apps" }).waitFor();
-    await page.locator("#caller-summary").filter({ hasText: "via session" }).waitFor();
+    await page.locator('#caller-summary[title$="via session"]').waitFor();
     await page.goto(baseUrl + "/#/host");
     await page.getByRole("heading", { name: "Host", exact: true }).waitFor();
     // Host settings are one neat table: a row per variable, with its value and
@@ -383,7 +383,7 @@ async function main() {
     await page.getByRole("button", { name: "Finish later" }).click();
     await page.waitForURL(/#\/apps\/notes$/);
     await page.locator('.tabs a[href*="tab=settings"]').waitFor();
-    assert.match(await page.locator("body").innerText(), /undeployed|no active release/);
+    assert.match(await page.locator("body").innerText(), /undeployed|no active release/i);
     await assertNoPersistentCredentials();
   });
 
@@ -764,7 +764,11 @@ async function main() {
     await stop.click();
     assert.equal(await page.locator(".modal").count(), 0, "Stop opens no dialog");
     // D53: stopping the worker preserves the configured mode.
-    await row.getByText("stopped", { exact: true }).waitFor();
+    await row.getByText("ready", { exact: true }).waitFor();
+    assert.equal(await row.getByText("ready", { exact: true }).getAttribute("title"), "Starts automatically when opened.");
+    const openApp = row.getByRole("link", { name: "Open app notes" });
+    assert.match(await openApp.getAttribute("href"), /^https?:\/\/notes\./);
+    assert.equal(await openApp.isVisible(), true, "a ready app can be opened from its row");
     await row.getByText("on-demand", { exact: true }).waitFor();
     assert.equal(await start.isEnabled(), true);
     assert.equal(await row.locator('[data-label="CPU"]').innerText(), "—");
@@ -1987,11 +1991,13 @@ async function main() {
     }
     await create("samplepocket");
     await dialog.getByRole("button", { name: /Use the sample/ }).click();
-    await page.getByRole("dialog", { name: "It's live" }).waitFor({ timeout: 120000 });
-    assert.match(await dialog.getByRole("link", { name: "Have a look" }).getAttribute("href"), /^https?:\/\/samplepocket\./);
+    await page.getByRole("dialog", { name: "Your app is ready" }).waitFor({ timeout: 120000 });
+    assert.match(await dialog.getByRole("link", { name: "Open app" }).getAttribute("href"), /^https?:\/\/samplepocket\./);
     await page.screenshot({ path: path.join(evidenceDir, "sample-live.png") });
     await dialog.getByRole("button", { name: "Manage it" }).click();
     await page.getByText("Pocket Rummage", { exact: true }).waitFor();
+    assert.match(await page.getByRole("link", { name: "Open app samplepocket" }).getAttribute("href"), /^https?:\/\/samplepocket\./);
+    await page.screenshot({ path: path.join(evidenceDir, "sample-detail.png") });
 
     await create("agentpocket");
     const issued = page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/v1/keys");
@@ -2080,7 +2086,7 @@ async function main() {
       await page.getByRole("button", { name: "Sign in" }).click();
       // The page returns to the route the operator was on (the host page here).
       await page.getByRole("heading", { name: "Host", exact: true }).waitFor();
-      await page.locator("#caller-summary").filter({ hasText: "via session" }).waitFor();
+      await page.locator('#caller-summary[title$="via session"]').waitFor();
       await page.locator('[data-nav="apps"]').click();
       await page.getByRole("heading", { name: "Apps" }).waitFor();
       await page.screenshot({ path: path.join(evidenceDir, "after-" + kind + "-expiry.png") });

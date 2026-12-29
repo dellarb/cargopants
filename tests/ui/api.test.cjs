@@ -702,7 +702,15 @@ test("durations read in two units at most", () => {
 test("one runtime status reading for the Apps table and the app header", () => {
   assert.deepEqual(api.runtimeStatus({ mode: "always-on", runtime: "running", health: "ok", lifecycle: "deployed" }), { text: "running", kind: "ok", detail: "" });
   assert.deepEqual(api.runtimeStatus({ mode: "disabled", runtime: "stopped", health: "ok", lifecycle: "deployed" }), { text: "disabled", kind: "", detail: "" });
-  assert.deepEqual(api.runtimeStatus({ mode: "on-demand", runtime: "stopped", health: "start_failed", lifecycle: "undeployed" }), { text: "stopped", kind: "", detail: "undeployed · Start failed" });
+  assert.deepEqual(api.runtimeStatus({ mode: "on-demand", runtime: "stopped", health: "start_failed", lifecycle: "undeployed" }), { text: "failed", kind: "", detail: "undeployed" });
+  const idle = { mode: "on-demand", runtime: "stopped", health: "ok", lifecycle: "deployed" };
+  assert.deepEqual(api.runtimeStatus(idle), { text: "ready", kind: "", detail: "" });
+  assert.equal(api.runtimeStatus({ ...idle, mode: "always-on" }).text, "stopped");
+  assert.equal(api.runtimeStatus({ ...idle, health: "unknown", lifecycle: "undeployed" }).text, "undeployed");
+  // Open app is offered for a live release, sleeping or not, unless the app is disabled.
+  assert.equal(api.canOpen({ ...idle, active_version: "1" }), true);
+  assert.equal(api.canOpen({ ...idle, active_version: "1", mode: "disabled" }), false);
+  assert.equal(api.canOpen({ ...idle, active_version: null }), false);
   // Health folds into the word: degraded while running reads as unhealthy, never green.
   assert.deepEqual(api.runtimeStatus({ mode: "always-on", runtime: "running", health: "degraded", lifecycle: "deployed" }), { text: "unhealthy", kind: "", detail: "Degraded" });
 });

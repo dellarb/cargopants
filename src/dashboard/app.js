@@ -102,9 +102,12 @@
     return node;
   }
 
+  var READY_HINT = "Starts automatically when opened.";
+
   function updateAppStatus(st, runtime, status) {
     var s = api.runtimeStatus(st);
     updateText(runtime, s.text);
+    runtime.title = s.text === "ready" ? READY_HINT : "";
     runtime.classList.toggle("ok", s.kind === "ok");
     runtime.classList.toggle("bad", s.kind === "bad");
     updateText(status, s.detail);
@@ -236,7 +239,7 @@
 
   /* Which cells are not plain text. A heading absent from these rules sorts as
      text, case-insensitively, with an unknown value (a dash) always last. */
-  var STATUS_ORDER = ["running", "starting", "stopping", "stopped", "disabled"];
+  var STATUS_ORDER = ["running", "ready", "starting", "stopping", "stopped", "failed", "undeployed", "disabled"];
   var HEALTH_ORDER = ["ok", "degraded", "start_failed"];
 
   var SORT_COLUMNS = {
@@ -755,18 +758,12 @@
       document.title = state.productName + " — management dashboard";
     }
     if (state.authenticated && state.caller) {
-      var scope = state.caller.scope || {};
-      var bits = ["host key " + state.caller.key_id];
-      if (scope.type === "app") bits = ["app key " + state.caller.key_id];
-      if (scope.type === "apps") {
-        var named = (scope.apps || []).map(function (entry) { return entry.app; });
-        bits = ["app-set key " + state.caller.key_id + " (" + named.join(", ") + ")"];
-      }
-      if (state.caller.expires_at) bits.push("expires " + api.formatDateTime(state.caller.expires_at));
-      bits.push("via " + (state.caller.via || transport.mode));
-      callerEl.textContent = bits.join(" · ");
+      var expires = state.caller.expires_at;
+      callerEl.textContent = "Signed in" + (expires ? " · expires " + api.formatDateTime(expires) : "");
+      callerEl.title = "Key ID " + state.caller.key_id + " · via " + (state.caller.via || transport.mode);
     } else {
       callerEl.textContent = "";
+      callerEl.title = "";
     }
     document.querySelectorAll("[data-nav]").forEach(function (link) {
       link.removeAttribute("aria-current");
@@ -802,6 +799,14 @@
       href: appUrl(hostname), target: "_blank", rel: "noopener noreferrer",
       class: className || "app-url",
     }, shownHost(hostname));
+  }
+
+  /* The explicit way into a running app, beside the management links. */
+  function openAppLink(id, className) {
+    return el("a", {
+      class: "button " + className, target: "_blank", rel: "noopener noreferrer",
+      "aria-label": "Open app " + id,
+    }, "Open app ↗");
   }
 
   /* D110: an app without managed access keeps its sections on screen with their controls
@@ -899,14 +904,13 @@
     if (!slot) return;
     while (slot.firstChild) slot.removeChild(slot.firstChild);
     if (!state.authenticated || !state.hostDefaulted) return;
-    var host = state.managementHost || location.hostname;
-    var permanent = "For permanent HTTPS hosting, set BASE_DOMAIN in your Compose environment to a subdomain you choose (for example apps.example.com) and point *.apps.example.com at an HTTPS reverse proxy. ";
+    var port = location.port ? ":" + location.port : "";
     var docs = el("a", { href: config.installDocs, target: "_blank", rel: "noopener noreferrer" }, "Install guide");
     var text = state.lanBase
-      ? "App links under " + state.lanBase + " are temporary and rely on wildcard DNS. If they do not open, your network may be filtering it; this page keeps working at " + location.hostname + ". "
-      : "No public address is set; this machine can use " + host + ". ";
-    slot.appendChild(alertBox("info", state.lanBase ? "Temporary LAN app addresses" : "Local-only address",
-      el("span", null, text + permanent, docs)));
+      ? "Apps have temporary addresses on your network, like " + appUrl("app1.localhost") + ". This is plain HTTP, so use trusted networks only. If app links don't open, your router may be blocking sslip.io. "
+      : "App links ending in .localhost work only on the computer running " + productLabel() + ". With the quick start, other devices can open http://<server IP>" + port + ". ";
+    slot.appendChild(alertBox("info", state.lanBase ? "LAN testing is ready" : "Local testing",
+      el("span", null, text + "For permanent hosting, set BASE_DOMAIN and HTTPS: ", docs)));
   }
 
   /* D84: the image's PocketBase catalogue (oldest first) and the default for new apps. */
@@ -978,8 +982,8 @@
     card.appendChild(el("h1", null, "Sign in"));
     var errorSlot = el("div", null);
     if (message) errorSlot.appendChild(alertBox("warning", null, message));
-    var keyInput = textInput({ type: "password", autocomplete: "off", placeholder: "Paste your host key" });
-    keyInput.setAttribute("aria-label", "Host key");
+    var keyInput = textInput({ type: "password", autocomplete: "off", placeholder: "Paste your management key" });
+    keyInput.setAttribute("aria-label", "Management key");
     var submitBtn = el("button", { type: "submit", class: "button primary" }, "Sign in");
     if (retryLogout) {
       var retry = el("button", { type: "button", class: "button small" }, "Retry sign-out");
@@ -990,7 +994,7 @@
       });
       errorSlot.firstChild.appendChild(retry);
     }
-    var form = el("form", null, field("Host key", keyInput), submitBtn);
+    var form = el("form", null, field("Management key", keyInput), submitBtn);
     form.addEventListener("submit", async function (event) {
       event.preventDefault();
       while (errorSlot.firstChild) errorSlot.removeChild(errorSlot.firstChild);
@@ -1006,7 +1010,7 @@
         errorSlot.appendChild(errorAlert(err));
         if (err && err.code === "not_bootstrapped") {
           errorSlot.appendChild(
-            el("p", { class: "small" }, "There is no host key yet. Set MANAGEMENT_KEY and restart.")
+            el("p", { class: "small" }, "There is no management key yet. Set MANAGEMENT_KEY and restart.")
           );
         }
         keyInput.focus();
@@ -1281,12 +1285,13 @@
     var memory = el("span", null);
     var data = el("span", null);
     var toggle = el("button", { class: "button small app-toggle", type: "button" });
+    var openLink = openAppLink(id, "small app-open");
     /* PocketBase Admin (D76): offered to every host caller; the click mints a grant. */
     var adminLink = el("button", {
       class: "button small app-admin", type: "button", hidden: true,
-    }, externalLinkIcon());
+    }, "PocketBase Admin");
     adminLink.addEventListener("click", function () {
-      openAdmin({ id: id, hostname: (row.app && row.app.hostname) || host.textContent });
+      openAdmin({ id: id, hostname: (row.app && row.app.hostname) || new URL(hostLink.href).hostname });
     });
     var manage = el("a", {
       class: "button small app-manage", href: href, title: "Manage " + id, "aria-label": "Manage " + id,
@@ -1304,7 +1309,7 @@
     var row = { node: el("tr", { class: "app-row", role: "row" }, appCell,
       cell("Status", [runtime, status], "app-status"), cell("Mode", mode, "app-mode"), cell("Release", release, "app-release"),
       cellReleases, cellCpu, cellMemory, cellData,
-      cell("", el("div", { class: "app-actions" }, toggle, adminLink, manage, switchBtn))) };
+      cell("", el("div", { class: "app-actions" }, openLink, toggle, adminLink, manage, switchBtn))) };
     // A cell with nothing to say ("—") folds away on the phone layout.
     function markEmpty(td, node) { td.classList.toggle("is-empty", node.textContent === "—"); }
 
@@ -1324,7 +1329,9 @@
       var res = fresh && st.runtime === "running" && app.resources ? app.resources : {};
       var hostUrl = appUrl(app.hostname);
       if (hostLink.getAttribute("href") !== hostUrl) hostLink.setAttribute("href", hostUrl);
-      updateText(hostLink, shownHost(app.hostname));
+      updateText(hostLink, hostUrl);
+      if (openLink.getAttribute("href") !== hostUrl) openLink.setAttribute("href", hostUrl);
+      openLink.hidden = !api.canOpen(st);
       updateAppStatus(st, runtime, status);
       updateText(mode, st.mode);
       updateText(release, st.active_version || "—");
@@ -1388,7 +1395,7 @@
       runLifecycleAction(id, info.action, function (result) {
         if (row.node.isConnected) {
           row.update(Object.assign({}, row.app, { state: result }), false);
-          toast("success", info.label + " finished. Runtime: " + (result && result.runtime) + ".");
+          toast("success", info.label + " finished. Status: " + api.runtimeStatus(result).text + ".");
           refresh();
         }
       }).then(function () {
@@ -1402,7 +1409,7 @@
       runLifecycleAction(id, sw.action, function (result) {
         if (row.node.isConnected) {
           row.update(Object.assign({}, row.app, { state: result }), false);
-          toast("success", sw.label + " finished. Runtime: " + (result && result.runtime) + ".");
+          toast("success", sw.label + " finished. Status: " + api.runtimeStatus(result).text + ".");
           refresh();
         }
       });
@@ -1461,10 +1468,10 @@
       method: "POST", rawBody: await response.blob(), contentType: "application/zip",
     });
     await transport.request(base + "/active", { method: "PUT", body: { version: uploaded.release.version } });
-    var visit = el("a", { class: "button primary", href: appUrl(app.hostname), target: "_blank", rel: "noopener noreferrer" }, "Have a look");
+    var visit = el("a", { class: "button primary", href: appUrl(app.hostname), target: "_blank", rel: "noopener noreferrer" }, "Open app");
     var manage = el("button", { type: "button", class: "button" }, "Manage it");
-    openStep("It's live", [
-      el("p", null, "Your app is answering at ", appHostnameLink(app.hostname), "."),
+    openStep("Your app is ready", [
+      el("p", null, "Open it at ", el("a", { class: "app-url", href: appUrl(app.hostname), target: "_blank", rel: "noopener noreferrer" }, appUrl(app.hostname)), "."),
       el("p", { class: "muted small" }, "It's three small files. ", el("a", { href: "/assets/sample-app.zip" }, "Download them"),
         ", change something and upload it as the next release."),
       el("div", { class: "modal-actions" }, manage, visit),
@@ -2275,7 +2282,7 @@
       var st = a.state || {};
       var s = api.runtimeStatus(st);
       statusPill.className = "status-pill" + (s.kind ? " " + s.kind : "") + (st.runtime === "running" && s.kind === "ok" ? " live" : "");
-      statusPill.title = "Runtime · mode";
+      statusPill.title = s.text === "ready" ? READY_HINT : "Runtime · mode";
       statusPill.replaceChildren.apply(statusPill, [
         el("span", { class: "status-dot", "aria-hidden": "true" }),
         el("span", { class: "status-word" }, s.text),
@@ -2290,6 +2297,12 @@
         if (title) item.title = title;
         facts.appendChild(item);
         return item;
+      }
+      if (api.canOpen(st) && a.hostname) {
+        var open = openAppLink(a.id, "primary app-open");
+        open.href = appUrl(a.hostname);
+        facts.appendChild(open);
+        fact("Address", el("a", { class: "app-url", href: open.href, target: "_blank", rel: "noopener noreferrer" }, appUrl(a.hostname)));
       }
       fact("Active release",
         st.active_version ? el("span", { class: "mono" }, st.active_version) : el("span", { class: "muted" }, "None"));
@@ -2328,7 +2341,7 @@
       btn.addEventListener("click", function () {
         setBusy(btn, true, entry.label + "…");
         runLifecycleAction(app.id, entry.action, function (result) {
-          toast("success", entry.label + " finished. Runtime: " + (result && result.runtime) + ".");
+          toast("success", entry.label + " finished. Status: " + api.runtimeStatus(result).text + ".");
           renderApp(app.id, currentTab);
         }).then(function () {
           // A rerender replaces the button; only re-enable one still on screen.
@@ -2363,7 +2376,7 @@
      * PLATFORM_ADMIN_UI says; the click mints a short grant for this browser.
      * Creating a superuser lives only on the Users tab, never here. */
     if (isHostCaller()) {
-      actions.appendChild(adminButton(app, "Open PocketBase Admin", "button primary", "Open PocketBase Admin"));
+      actions.appendChild(adminButton(app, "Open PocketBase Admin", "button", "Open PocketBase Admin"));
     }
 
     var tabs = el("nav", { class: "tabs", "aria-label": "App sections" });

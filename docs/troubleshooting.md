@@ -4,7 +4,7 @@ Start with the log: `docker compose logs`.
 
 ## Getting in
 
-**I lost the sign-in key.** [Set a new one](keys.md#change-the-management-key) in `.env`.
+**I lost the management key.** [Set a new one](keys.md#change-the-management-key) in `.env`.
 
 **`cargopants.localhost` doesn't open.** It only works on the machine that runs Docker. From another
 computer, open `http://<server IP>:8080` ([LAN addresses](addresses.md#try-it-on-your-lan)) or use

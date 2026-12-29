@@ -14,7 +14,11 @@ sandbox. Drop in your files, or hand an agent a key and let it deploy.
 
 ## Quick start
 
-You need Docker on Linux. Save this as `compose.yaml` in an empty folder:
+You need Docker on Linux.
+
+1. Make your management key: `openssl rand -hex 32`
+2. Save this as `compose.yaml` in an empty folder, replacing the whole `<...>` placeholder with that key. Keep the
+   key; you sign in with it.
 
 ```yaml
 services:
@@ -28,13 +32,24 @@ services:
       - ./data:/data
 ```
 
-```sh
-docker compose up -d
-```
+3. Start it:
 
-On the same machine, open http://cargopants.localhost:8080, paste your `MANAGEMENT_KEY` and click **Try the sample** or **Connect an agent** and hand the prompt to your favorite coding harness with a description of your app.
+   ```sh
+   docker compose up -d
+   ```
 
-**From your LAN:** open `http://<server IP>:8080`. With no domain configured, app links become temporary addresses such as `http://app1.192-168-1-20.sslip.io:8080`, with nothing to set up. Plain HTTP, trusted networks only; they rely on [sslip.io](https://sslip.io) wildcard DNS, which some routers block ([details](docs/addresses.md#try-it-on-your-lan)).
+4. Open the dashboard:
+   - **Browser on the same machine:** `http://cargopants.localhost:8080`
+   - **Another device on your network:** `http://SERVER-IP:8080`. On a Linux server, `hostname -I` lists its
+     addresses; use your network one, usually starting `192.168.` or `10.`.
+5. Paste your key, click **Try the sample**, then **Open app**. Or click **Connect an agent** and hand the
+   prompt to your favorite coding harness with a description of your app.
+
+This setup is plain HTTP and reachable by other devices on your network. Use it on trusted networks only.
+
+**From your LAN:** with no domain configured, app links are temporary addresses such as
+`http://app1.192-168-1-20.sslip.io:8080`, with nothing to set up. They rely on [sslip.io](https://sslip.io)
+wildcard DNS, which some routers block ([details](docs/addresses.md#try-it-on-your-lan)).
 
 **For real use:** set `BASE_DOMAIN=apps.example.com` in the Compose environment and point `*.apps.example.com` at an HTTPS reverse proxy, as in [install it with HTTPS](docs/install.md). Apps are then at `app1.apps.example.com`, the dashboard and API at `cargopants.apps.example.com`, and any app can have [its own domain](docs/addresses.md).
 
@@ -66,7 +81,7 @@ The first deploy asks for your server, app key and app.
 
 ## Share access
 
-Keep your host key private. Give each agent an [app key](docs/keys.md) with only the permissions it
+Keep your management key private. Give each agent an [app key](docs/keys.md) with only the permissions it
 needs. Deployed code can access app data.
 
 In the dashboard, **Connect an agent** or **New app → Hand it to an agent** makes such a key and a

@@ -33,7 +33,7 @@ docker compose up -d --wait
 docker compose logs
 ```
 
-The log shows your sign-in key once. Copy it now.
+The log shows your management key once. Copy it now.
 
 Everything Cargo Pants stores is in `/opt/cargopants/data`, so this one folder is the whole install.
 

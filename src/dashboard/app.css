@@ -716,8 +716,7 @@ column clipped "Revoke", so that one sizes to its buttons. These were inline
 .app-name a:hover { color: var(--accent); text-decoration: underline; }
 .app-host, .app-status-detail { display: block; color: var(--muted); font-size: 0.75rem; }
 .app-host { white-space: normal; overflow-wrap: anywhere; margin-top: 0.15rem; }
-.app-name .app-host a { font-size: inherit; font-weight: 450; color: var(--muted); }
-.app-name .app-host a:hover { color: var(--accent); }
+.app-name .app-host a { font-size: inherit; font-weight: 450; color: var(--accent); }
 .app-status-detail:not(:empty) { margin-top: 0.2rem; }
 .app-list td .mono { overflow-wrap: anywhere; }
 .app-list .app-number, .app-list thead th:nth-child(n+6) {
@@ -732,10 +731,11 @@ column clipped "Revoke", so that one sizes to its buttons. These were inline
   justify-content: flex-end;
   gap: 0.4rem;
 }
-.app-actions .app-toggle, .app-actions .app-admin, .app-actions .app-manage, .app-actions .app-switch { padding-inline: 0; width: 2rem; min-width: 2rem; }
-.app-actions .app-toggle svg, .app-actions .app-admin svg, .app-actions .app-manage svg, .app-actions .app-switch svg { width: 1rem; height: 1rem; }
+.app-actions .app-toggle, .app-actions .app-manage, .app-actions .app-switch { padding-inline: 0; width: 2rem; min-width: 2rem; }
+.app-actions .app-open, .app-actions .app-admin { white-space: nowrap; }
+.app-actions .app-toggle svg, .app-actions .app-manage svg, .app-actions .app-switch svg { width: 1rem; height: 1rem; }
 .app-toggle svg { fill: currentColor; }
-.app-admin svg, .app-manage svg, .app-switch svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.app-manage svg, .app-switch svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .app-list-empty { padding-block: 0.75rem; }
 
 @media (max-width: 860px) {
@@ -772,8 +772,9 @@ column clipped "Revoke", so that one sizes to its buttons. These were inline
     font-weight: 550;
   }
   .app-list .app-row > td.app-mode::before { content: none; }
-  .app-actions { justify-content: flex-start; }
-  .app-actions .app-toggle, .app-actions .app-admin, .app-actions .app-manage, .app-actions .app-switch { width: 2.75rem; min-width: 2.75rem; min-height: 2.75rem; }
+  .app-list .app-row > td:last-child { flex: 1 1 100%; }
+  .app-actions { justify-content: flex-start; flex-wrap: wrap; }
+  .app-actions .app-toggle, .app-actions .app-manage, .app-actions .app-switch { width: 2.75rem; min-width: 2.75rem; min-height: 2.75rem; }
   .app-actions button { min-height: 2.75rem; }
 }
 

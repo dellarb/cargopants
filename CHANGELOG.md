@@ -22,6 +22,9 @@ release tag.
 
 ## V1 candidate (decisions D1–D151)
 
+- **Easier first run.** Apps have an **Open app** button and a full clickable address. A sleeping
+  on-demand app reads **ready**. The dashboard says **management key**, and the LAN notice and README
+  quick start are shorter and clearer.
 - **No default container CPU or memory cap.** The supplied `compose.yaml` no longer sets `mem_limit`,
   `memswap_limit` or `cpus`, so it runs on a 1-vCPU host. Cargo Pants' own limits still apply; operators
   who want a cap can add the [optional Compose limits](docs/limits.md#optional-container-resource-limits).

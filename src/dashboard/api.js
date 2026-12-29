@@ -318,7 +318,7 @@
   BearerTransport.prototype.login = async function (key) {
     var candidate = String(key || "").trim();
     if (!candidate) {
-      throw new ApiError(400, "validation_failed", "paste a host key to sign in");
+      throw new ApiError(400, "validation_failed", "paste your management key to sign in");
     }
     // Validate before storing: a wrong or app-scoped key never becomes state.
     this._key = candidate;
@@ -336,7 +336,7 @@
         throw new ApiError(
           403,
           "forbidden_scope",
-          "this is an app-scoped key; the dashboard is for host keys only"
+          "this is an app key; sign in with your management key"
         );
       }
       throw new ApiError(401, "unauthorized", "sign-in was not accepted by the platform");
@@ -386,7 +386,7 @@
   SessionTransport.prototype.login = async function (key) {
     var candidate = String(key || "").trim();
     if (!candidate) {
-      throw new ApiError(400, "validation_failed", "paste a host key to sign in");
+      throw new ApiError(400, "validation_failed", "paste your management key to sign in");
     }
     var res;
     try {
@@ -420,7 +420,7 @@
       throw new ApiError(
         403,
         "forbidden_scope",
-        "this is an app-scoped key; the dashboard is for host keys only"
+        "this is an app key; sign in with your management key"
       );
     }
     return info;
@@ -835,11 +835,23 @@
        orange, amber and red stay reserved for things that need action (alerts). */
     var kind = running && s.health === "ok" ? "ok" : "";
     var text = off ? "disabled" : running ? (s.health === "degraded" ? "unhealthy" : "running") : s.runtime || "unknown";
-    var detail = s.lifecycle === "deployed" ? "" : s.lifecycle || "";
-    if (s.health === "start_failed" || s.health === "degraded") {
+    if (!off && text === "stopped") {
+      /* A stopped on-demand app is ready: the next request wakes it. */
+      if (s.health === "start_failed") text = "failed";
+      else if (s.lifecycle === "undeployed") text = "undeployed";
+      else if (s.lifecycle === "deployed" && s.mode === "on-demand") text = "ready";
+    }
+    var detail = s.lifecycle === "deployed" || s.lifecycle === text ? "" : s.lifecycle || "";
+    if ((s.health === "start_failed" && text !== "failed") || s.health === "degraded") {
       detail = [detail, s.health === "start_failed" ? "Start failed" : "Degraded"].filter(Boolean).join(" · ");
     }
     return { text: text, kind: kind, detail: detail };
+  }
+
+  /* Whether an app has something to open: a live release and not disabled. A
+     sleeping app counts, since opening it wakes it. */
+  function canOpen(st) {
+    return !!(st && st.active_version && st.mode !== "disabled");
   }
 
   /* Schedule and history times shown on the host's clock (the one cron expressions are read
@@ -1187,6 +1199,7 @@
     formatUntil: formatUntil,
     formatDuration: formatDuration,
     runtimeStatus: runtimeStatus,
+    canOpen: canOpen,
     selectionSummary: selectionSummary,
     formatHostTime: formatHostTime,
     WEEKDAY_NAMES: WEEKDAY_NAMES,

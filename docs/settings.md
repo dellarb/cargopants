@@ -4,7 +4,7 @@ Settings live in three places:
 
 | Where | What it controls | How to change it |
 | --- | --- | --- |
-| [`.env`](#server-settings) | The container: address, sign-in key, memory | Edit the file, then run `docker compose up -d` |
+| [`.env`](#server-settings) | The container: address, management key, memory | Edit the file, then run `docker compose up -d` |
 | [**Host Settings**](#host-settings) in the dashboard | All apps: base domain, limits, email, alerts | Save. Applies straight away |
 | [An app's **App Settings**](#app-settings) | One app: sleep, network access, memory | Save on that app |
 
@@ -20,7 +20,7 @@ These go in `.env`, beside `compose.yaml`.
 | --- | --- | --- |
 | `BASE_DOMAIN` | `localhost`, plus [temporary LAN addresses](addresses.md#try-it-on-your-lan) | Your domain, such as `mydomain.com`. Apps are at `app1.mydomain.com` and the dashboard at `cargopants.mydomain.com` |
 | `MANAGEMENT_HOST` | `cargopants.` and your base domain | A different address for the dashboard |
-| `MANAGEMENT_KEY` | Made for you, shown once in the log | Your own sign-in key, 32 to 256 characters without spaces. Changing it [replaces the old one](keys.md#change-the-management-key) |
+| `MANAGEMENT_KEY` | Made for you, shown once in the log | Your own management key, 32 to 256 characters without spaces. Changing it [replaces the old one](keys.md#change-the-management-key) |
 | `ENCRYPTION_KEY` | Made for you, in `data/platform.key` | Protects stored secrets. [Leave it alone](keys.md#the-encryption-key) unless you keep keys elsewhere |
 
 ### Container
