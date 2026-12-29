@@ -77,7 +77,9 @@ cargopants deploy
 
 More install options in [the CLI docs](docs/cli.md).
 
-The first deploy asks for your server, app key and app.
+The first deploy asks for your server, app key and app. On the LAN quick start above, enter the address you
+opened the dashboard at, such as `http://192.168.1.20:8080`; plain HTTP on a private LAN address is
+allowed with a warning that the key and code travel unencrypted. Any other server needs HTTPS.
 
 ## Share a temporary preview
 

@@ -2,6 +2,8 @@
 use crate::{
     access::{self, NativeSurface},
     error::ApiError,
+    hostlog::{self, HostLog},
+    logs::Level,
     platform::{AppRuntime, Mode, Platform},
     proxy, server,
 };
@@ -14,7 +16,10 @@ use axum::{
 use serde_json::{Value, json};
 use std::{
     process::Stdio,
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -29,14 +34,33 @@ pub(crate) struct Preview {
     url: watch::Receiver<Option<String>>,
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
+    /// D156: set once the tunnel was published (the app was public). The stop entry is
+    /// written either by the connector task when the tunnel closes by itself, or by
+    /// `stop_preview` after it ended the task: `closed` records the task's own entry, and
+    /// the entry is written at most once per preview.
+    shared: Arc<AtomicBool>,
+    closed: Arc<AtomicBool>,
 }
 
 impl AppRuntime {
-    pub(crate) async fn stop_preview(&self) {
+    /// End the app's preview, if any, and record it in the host log (D156) with why it ended.
+    /// An app that was not sharing gets no entry; a preview that closed by itself (the
+    /// connector died) got its entry from the task, so nothing is written twice.
+    pub(crate) async fn stop_preview(&self, hostlog: &HostLog, how: &'static str) {
         let mut slot = self.preview.lock().await;
         if let Some(preview) = slot.take() {
             let _ = preview.stop.send(());
             let _ = preview.task.await;
+            if preview.shared.load(Ordering::Acquire)
+                && !preview.closed.swap(true, Ordering::AcqRel)
+            {
+                hostlog.event(
+                    hostlog::PREVIEW_STOPPED,
+                    Level::Info,
+                    format!("{}: preview stopped ({how})", self.id),
+                    json!({"app_id": self.id, "reason": how}),
+                );
+            }
         }
     }
 }
@@ -79,7 +103,7 @@ pub(crate) async fn stop(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let rt = p.preview_runtime(&id)?;
-    tokio::spawn(async move { rt.stop_preview().await })
+    tokio::spawn(async move { rt.stop_preview(&p.hostlog, "stopped").await })
         .await
         .map_err(|_| unavailable())?;
     Ok(Json(json!({"url": null})))
@@ -111,9 +135,14 @@ pub(crate) async fn start(
         if let Some(active) = slot.as_ref().filter(|v| !v.task.is_finished()) {
             active.url.clone()
         } else {
-            let preview = launch(p.clone(), route.app_uuid.clone(), &route.hostname)
-                .await
-                .map_err(|_| unavailable())?;
+            let preview = launch(
+                p.clone(),
+                route.app_uuid.clone(),
+                &route.hostname,
+                &route.id,
+            )
+            .await
+            .map_err(|_| unavailable())?;
             let url = preview.url.clone();
             *slot = Some(preview);
             url
@@ -164,7 +193,12 @@ fn public_url(line: &str) -> Option<String> {
     })
 }
 
-async fn launch(p: Arc<Platform>, uuid: String, host: &str) -> std::io::Result<Preview> {
+async fn launch(
+    p: Arc<Platform>,
+    uuid: String,
+    host: &str,
+    app_id: &str,
+) -> std::io::Result<Preview> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = format!("http://{}", listener.local_addr()?);
     let mut cmd = Command::new("/usr/local/bin/cloudflared");
@@ -201,7 +235,20 @@ async fn launch(p: Arc<Platform>, uuid: String, host: &str) -> std::io::Result<P
             Ok(())
         });
     }
-    let mut child = cmd.spawn()?;
+    let mut child = cmd.spawn().inspect_err(|e| {
+        p.hostlog.event(
+            hostlog::PREVIEW_FAILED,
+            Level::Warn,
+            format!("{app_id}: preview could not start"),
+            json!({"app_id": app_id, "error": e.to_string()}),
+        );
+    })?;
+    let hostlog = p.hostlog.clone();
+    let app_id = app_id.to_owned();
+    let shared = Arc::new(AtomicBool::new(false));
+    let closed = Arc::new(AtomicBool::new(false));
+    let task_shared = shared.clone();
+    let task_closed = closed.clone();
     let mut lines = BufReader::new(child.stderr.take().expect("piped stderr")).lines();
     let (publish, url) = watch::channel(None);
     let (stop, cancelled) = oneshot::channel();
@@ -236,15 +283,47 @@ async fn launch(p: Arc<Platform>, uuid: String, host: &str) -> std::io::Result<P
                 }
             });
             publish.send_replace(Some(link));
+            // D156: the host log says when the app became public, and that it was stopped;
+            // the entry carries the app id and its time, never a credential or the URL.
+            task_shared.store(true, Ordering::Release);
+            hostlog.event(
+                hostlog::PREVIEW_STARTED,
+                Level::Info,
+                format!("{app_id}: preview started"),
+                json!({"app_id": app_id}),
+            );
             tokio::select! {
                 _ = server::serve_http1(listener, router).with_graceful_shutdown(std::future::pending()) => (),
                 _ = async { while let Ok(Some(_)) = lines.next_line().await {} } => (),
             }
         };
-        tokio::select! { _ = cancelled => (), _ = serve => (), _ = child.wait() => () }
+        // `ours` is true when stop_preview ended the task: it logs the stop with its own
+        // reason after the task returns, so the task writes nothing.
+        let ours = tokio::select! {
+            _ = cancelled => true,
+            _ = serve => false,
+            _ = child.wait() => false,
+        };
         let _ = child.kill().await;
+        // The tunnel closed on its own while the app was public (the connector died or lost
+        // the network): one stop entry, so the log shows when sharing ended.
+        if !ours && task_shared.load(Ordering::Acquire) && !task_closed.swap(true, Ordering::AcqRel)
+        {
+            hostlog.event(
+                hostlog::PREVIEW_STOPPED,
+                Level::Info,
+                format!("{app_id}: preview stopped (closed)"),
+                json!({"app_id": app_id, "reason": "closed"}),
+            );
+        }
     });
-    Ok(Preview { url, stop, task })
+    Ok(Preview {
+        url,
+        stop,
+        task,
+        shared,
+        closed,
+    })
 }
 
 #[cfg(test)]

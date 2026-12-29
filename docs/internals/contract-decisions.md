@@ -22,7 +22,7 @@ when an entire decision retires. Resolve conflicting rules in the affected recor
   [D43](#d43--the-client-address-stock-pocketbase-is-given-i12), [D132](#d132--compose-trusts-the-proxy-on-its-own-host-amends-d28)
 
 - [Keys, permissions and sessions](#keys-permissions-and-sessions)
-  [D139](#d139--a-first-run-with-nothing-to-configure-amends-d3-d45-d128), [D150](#d150--the-dashboard-flags-an-unset-management-hostname-extends-d139), [D151](#d151--base_domain-names-everything-extends-d51-d139-d150), [D152](#d152--temporary-lan-addresses-with-nothing-configured-extends-d51-d139-d151), [D154](#d154--temporary-public-app-previews), [D3](#d3--first-key-and-the-lockout-rule), [D45](#d45--a-configured-management-key-applied-on-every-start), [D122](#d122--migrating-the-first-key-and-compose-setup)
+  [D139](#d139--a-first-run-with-nothing-to-configure-amends-d3-d45-d128), [D150](#d150--the-dashboard-flags-an-unset-management-hostname-extends-d139), [D151](#d151--base_domain-names-everything-extends-d51-d139-d150), [D152](#d152--temporary-lan-addresses-with-nothing-configured-extends-d51-d139-d151), [D154](#d154--temporary-public-app-previews), [D156](#d156--a-public-previews-start-and-stop-are-in-the-host-log), [D157](#d157--the-cli-allows-plain-http-to-a-trusted-private-lan-address), [D3](#d3--first-key-and-the-lockout-rule), [D45](#d45--a-configured-management-key-applied-on-every-start), [D122](#d122--migrating-the-first-key-and-compose-setup)
   [D128](#d128--plain-http-cookie-default-a-hardened-compose-sets-cookie_securetrue), [D10](#d10--dashboard-sessions-csrf-and-tls), [D4](#d4--keys-format-storage-expiry-and-management-authority), [D5](#d5--scope-enforcement)
   [D127](#d127--trusted-app-keys), [D60](#d60--one-credential-for-an-explicit-set-of-apps), [D61](#d61--discovery-reports-a-single-app-keys-effective-permissions), [D64](#d64--app-set-keys-may-be-issued-app-management-duties)
   [D85](#d85--upload-and-deploy-are-independent), [D65](#d65--one-keys-token-can-be-rotated-in-place-and-a-revoke-can-rotate), [D67](#d67--a-live-keys-settings-can-be-edited-in-place-without-a-new-token), [D63](#d63--a-dead-key-row-can-be-deleted-and-the-dashboard-keeps-stubs-out-of-the-way)
@@ -630,6 +630,39 @@ worker proxy. Incoming hostnames cannot select a route. The listener rejects
 native admin requests and grants and treats the client address as unknown,
 even if the main listener trusts a local proxy. Management has no handler here.
 Cloudflare independently selects the public tunnel by hostname at its edge.
+
+### D156 — A public preview's start and stop are in the host log
+
+Starting a preview the connector published writes `host.preview_started`, and ending one writes
+`host.preview_stopped` with `fields.app_id` and `fields.reason`. The entry's timestamp is when
+sharing began or ended; the tunnel URL is not recorded and neither entry carries a credential.
+A tunnel that closes on its own logs its stop (`reason: closed`), so a preview that ends is
+always closed out in the log.
+Reasons: `stopped` (the host caller stopped sharing), `closed` (the connector ended on its own),
+`disabled`, `app_stopped`, `app_deleted`, `worker_stopped` (idle, scheduled or evicted),
+`shutdown` and `restore`. A preview that ends before its tunnel is up logs nothing, so a failed
+or cancelled start never produces a stop. Starting a connector that cannot launch writes
+`host.preview_failed` (warning). One stop entry is written per preview that was sharing: cleanup
+paths share one `AppRuntime::stop_preview`, so a second stop for the same preview is a no-op
+and logs nothing. Requesting a start while already sharing returns the existing URL and logs
+nothing. These are host-level entries only (D120); the app's own log, notifications and the
+preview API are unchanged.
+
+### D157 — The CLI allows plain HTTP to a trusted private LAN address
+
+The CLI accepts an `http://` server origin only on loopback (`localhost`, `*.localhost`,
+`127.0.0.0/8`, `::1`, an IPv4-mapped loopback) or on a literal private LAN address (RFC 1918
+`10/8`, `172.16/12`, `192.168/16`; IPv6 unique-local `fc00::/7`; or an IPv4-mapped form of
+those). A host name is never resolved to classify it: only what the operator typed counts, so a
+name that resolves to a private address still needs HTTPS, as does a public address or a
+public name. A private LAN origin prints a warning on stderr (once per invocation, never with
+the key) that the app key and uploaded code travel unencrypted on that network; it is not a
+consent prompt, and the same rule applies to `link`, `push`, `deploy` and `pull`. Redirects are
+never followed, so the key in `Authorization` is not re-sent to another origin or scheme.
+A loopback origin is contacted directly without a proxy; a LAN literal is contacted directly
+too, so a configured HTTP proxy cannot see the key. TLS validation is unchanged and HTTP
+remains refused for every other origin. The README LAN quick start works with this; the docs
+keep HTTPS as the recommendation for real use.
 
 ### D3 — First key and the lockout rule
 
@@ -3266,7 +3299,9 @@ step already goes through, instead of opening the database in the gateway's proc
     `host.app_evicted`, `host.app_restarted`, `host.app_mode_changed`, `host.app_activated`,
     `host.app_activation_failed`, `host.app_resource_limit_exceeded`,
     `host.app_storage_allowance_exceeded`, `host.app_cron_wake_failed`,
-    `host.app_cron_wake_missed`, `host.app_backup_failed`.
+    `host.app_cron_wake_missed`, `host.app_backup_failed`. Public previews (D154) are their own
+    host-level entries: `host.preview_started`, `host.preview_stopped` (`fields.reason`,
+    D156) and `host.preview_failed`.
   - Not mirrored (too frequent, and still in the app's own log): cooldowns, dropped output,
     late cron wakes, egress blocks and egress-broker failures, app log clears (reported as
     `host.app_logs_cleared` instead).

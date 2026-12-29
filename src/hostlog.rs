@@ -45,9 +45,12 @@ pub const APP_LOGS_CLEARED: &str = "host.app_logs_cleared";
 pub const LOGS_CLEARED: &str = "host.logs_cleared";
 pub const STORAGE_SCAN: &str = "host.storage_scan";
 pub const STORAGE_FLOOR_CROSSED: &str = "host.storage_floor_crossed";
+pub const PREVIEW_STARTED: &str = "host.preview_started";
+pub const PREVIEW_STOPPED: &str = "host.preview_stopped";
+pub const PREVIEW_FAILED: &str = "host.preview_failed";
 
 /// Every name the host log can carry (D120 documents each; a test holds the two together).
-pub const EVENTS: [&str; 31] = [
+pub const EVENTS: [&str; 34] = [
     STARTED,
     STOPPING,
     STOPPED,
@@ -79,6 +82,9 @@ pub const EVENTS: [&str; 31] = [
     "host.app_cron_wake_failed",
     "host.app_cron_wake_missed",
     "host.app_backup_failed",
+    PREVIEW_STARTED,
+    PREVIEW_STOPPED,
+    PREVIEW_FAILED,
 ];
 
 /// The host-log name an app event is mirrored under, or `None` for the noisy ones

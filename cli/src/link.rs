@@ -4,11 +4,12 @@ use dialoguer::{FuzzySelect, Input, Password};
 use reqwest::{
     Method, Url,
     blocking::{Client, RequestBuilder},
+    redirect::Policy,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{env, fs, path::PathBuf, time::Duration};
+use std::{env, fs, net::IpAddr, path::PathBuf, time::Duration};
 
 #[derive(Default, Deserialize, Serialize)]
 struct Link {
@@ -87,6 +88,26 @@ fn eligible(action: &Action, caller: &Value, app: &str) -> bool {
     }
 }
 
+/// D157: one client for the server origin. Redirects are never followed, so the key stays with
+/// the origin the user chose. Loopback and a private LAN address are contacted directly, never
+/// through a proxy that could read the key; the `localhost` names resolve to the loopback
+/// address (the server's own temporary addresses, D152, are `*.localhost`).
+fn cli_client(url: &Url) -> Client {
+    let host = url.host_str().unwrap_or_default();
+    let (local, private) = plain_http_class(url).unwrap_or_default();
+    let mut builder = Client::builder().redirect(Policy::none());
+    if local || private {
+        builder = builder.no_proxy();
+    }
+    if local && (host == "localhost" || host.ends_with(".localhost")) {
+        builder = builder.resolve(host, ([127, 0, 0, 1], 0).into());
+    }
+    builder
+        .timeout(Duration::from_secs(155))
+        .build()
+        .expect("HTTP client")
+}
+
 pub fn connect(action: &Action, interactive: bool) -> Result<Api> {
     let explicit = matches!(action, Action::Link);
     let env_link = ["CARGOPANTS_URL", "CARGOPANTS_KEY", "CARGOPANTS_APP"]
@@ -111,30 +132,25 @@ pub fn connect(action: &Action, interactive: bool) -> Result<Api> {
         }
     };
     let url = Url::parse(link.url.trim())?;
-    let host = url.host_str().context("missing server hostname")?;
-    let local_name = host == "localhost" || host.ends_with(".localhost");
-    let local = local_name || matches!(host, "127.0.0.1" | "[::1]");
+    let (local, private) = plain_http_class(&url)?;
     ensure!(
         url.path() == "/"
             && url.query().is_none()
             && url.fragment().is_none()
             && url.username().is_empty()
             && url.password().is_none()
-            && (url.scheme() == "https" || (url.scheme() == "http" && local)),
-        "use the HTTPS server origin (HTTP only on loopback)"
+            && (url.scheme() == "https" || (url.scheme() == "http" && (local || private))),
+        "use the HTTPS server origin (HTTP only on loopback or a private LAN address)"
     );
-    link.url = url.origin().ascii_serialization();
-    let mut builder = Client::builder();
-    if local {
-        builder = builder.no_proxy();
-        if local_name {
-            builder = builder.resolve(host, ([127, 0, 0, 1], 0).into());
-        }
+    if private {
+        eprintln!(
+            "Warning: {} is a private LAN address over plain HTTP. Your app key and the code you \
+             send travel unencrypted on that network.",
+            url.origin().ascii_serialization()
+        );
     }
-    let client = builder
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(155))
-        .build()?;
+    link.url = url.origin().ascii_serialization();
+    let client = cli_client(&url);
     let mut save = explicit || !env_link && link.key.is_empty();
     let info: Value = loop {
         if link.key.is_empty() {
@@ -216,4 +232,137 @@ pub fn connect(action: &Action, interactive: bool) -> Result<Api> {
         temp.persist(file)?;
     }
     Ok(Api { client, link, app })
+}
+
+/// D157: `(loopback, private LAN)` for a server origin. The key may cross plain HTTP only
+/// to loopback (with no proxy in the way) or to a literal private LAN address (RFC 1918 or
+/// IPv6 unique-local). A host name is never resolved here: it would send the key to
+/// whatever the resolver answers.
+fn plain_http_class(url: &Url) -> Result<(bool, bool)> {
+    let host = url.host_str().context("missing server hostname")?;
+    if host == "localhost" || host.ends_with(".localhost") {
+        return Ok((true, false));
+    }
+    // `host_str` keeps the brackets of an IPv6 literal; only a literal can be classified.
+    let Some(ip) = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .and_then(|h| h.parse::<std::net::Ipv6Addr>().ok())
+        .map(IpAddr::V6)
+        .or_else(|| host.parse::<std::net::Ipv4Addr>().ok().map(IpAddr::V4))
+    else {
+        return Ok((false, false));
+    };
+    // An IPv4-mapped IPv6 literal (`::ffff:192.168.1.20`) is the same host as its IPv4 form.
+    let ip = match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(v6),
+        },
+        v4 => v4,
+    };
+    if ip.is_loopback() {
+        return Ok((true, false));
+    }
+    let private = match ip {
+        IpAddr::V4(v4) => v4.is_private(),
+        IpAddr::V6(v6) => v6.segments()[0] & 0xfe00 == 0xfc00,
+    };
+    Ok((false, private))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn class(raw: &str) -> (bool, bool) {
+        plain_http_class(&Url::parse(raw).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn plain_http_is_classified_by_address_not_by_name() {
+        for loopback in [
+            "http://localhost:8080",
+            "http://app.localhost:8080",
+            "http://127.0.0.1:8080",
+            "http://127.1.2.3:8080",
+            "http://[::1]:8080",
+            "http://[::ffff:127.0.0.1]:8080",
+        ] {
+            assert_eq!(class(loopback), (true, false), "{loopback}");
+        }
+        for private in [
+            "http://10.0.0.5:8080",
+            "http://172.16.0.1:8080",
+            "http://172.31.255.254:8080",
+            "http://192.168.1.20:8080",
+            "http://[fd00::1]:8080",
+            "http://[::ffff:192.168.1.20]:8080",
+        ] {
+            assert_eq!(class(private), (false, true), "{private}");
+        }
+        for public in [
+            "http://cargopants.example.com:8080",
+            "http://192-168-1-20.sslip.io:8080",
+            "http://172.15.0.1:8080",
+            "http://172.32.0.1:8080",
+            "http://192.169.0.1:8080",
+            "http://100.64.0.1:8080",
+            "http://169.254.169.254:8080",
+            "http://8.8.8.8:8080",
+            "http://[2001:db8::1]:8080",
+            "http://[fe80::1]:8080",
+            "http://0.0.0.0:8080",
+        ] {
+            assert_eq!(class(public), (false, false), "{public}");
+        }
+    }
+
+    /// The CLI's own client returns a 302 without following it, so the key in Authorization
+    /// is not re-sent to another origin or scheme that a redirect names.
+    #[test]
+    fn the_cli_client_never_follows_a_redirect() {
+        use std::{
+            io::{Read, Write},
+            net::{TcpListener, TcpStream},
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counted = hits.clone();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(2) {
+                let Ok(mut stream) = stream else { break };
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    continue; // the wake-up connection that lets this thread finish
+                }
+                counted.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/elsewhere\r\nContent-Length: 0\r\n\r\n",
+                );
+            }
+        });
+        let client = cli_client(&Url::parse(&format!("http://{address}")).unwrap());
+        let response = client
+            .get(format!("http://{address}/api/v1/info"))
+            .bearer_auth("test-secret")
+            .send()
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            302,
+            "the answer is returned, not followed"
+        );
+        drop(response);
+        // Nothing followed the redirect to the Location: the server saw one request.
+        let _ = TcpStream::connect(address);
+        server.join().unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
 }

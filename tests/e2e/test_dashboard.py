@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 from harness import (APP_ID_MIN, BOOTSTRAP, GATEWAY_UID, MGMT_HOST, NAMES, Gateway, Workdir, code, http,
-                     pids_by_cmdline, pocketbase_rejected_auth, zip_release)
+                     pids_by_cmdline, pocketbase_rejected_auth, wait_for, zip_release)
 
 BASE = "apps.example.test"
 SECRET = "dashboard-e2e-synthetic-secret"
@@ -103,8 +103,25 @@ class DashboardServing(unittest.TestCase):
             uid = os.stat(f"/proc/{pid}").st_uid
             self.assertNotIn(uid, (0, GATEWAY_UID))
             self.assertFalse(APP_ID_MIN <= uid < 60000, f"uid {uid} belongs to an app")
+            # D156: both ends are in the host log with the app id, a timestamp and no credential.
+            def preview_events(name):
+                s, _, b = gw.api("GET", "/api/v1/host/logs?limit=200")
+                self.assertEqual(s, 200, b)
+                return [e for e in b["entries"] if e["fields"].get("event") == name]
+            started, = wait_for(lambda: preview_events("host.preview_started"), 10,
+                                "host.preview_started")
+            self.assertEqual(started["fields"]["app_id"], "notes")
+            self.assertTrue(started["time"])
             self.assertEqual(gw.api("DELETE", app + "/preview")[0], 200)
             self.assertEqual(self.connectors(), [])
+            stopped, = wait_for(lambda: preview_events("host.preview_stopped"), 10,
+                                "host.preview_stopped")
+            self.assertEqual((stopped["fields"]["app_id"], stopped["fields"]["reason"]),
+                             ("notes", "stopped"))
+            self.assertTrue(stopped["time"])
+            self.assertEqual(len(preview_events("host.preview_started")), 1, "one start, no repeat")
+            self.assertNotIn(url, json.dumps(started) + json.dumps(stopped))
+            self.assertNotIn(BOOTSTRAP, json.dumps(started) + json.dumps(stopped))
             with self.assertRaises(ConnectionRefusedError):
                 http(port, "GET", "/", MGMT_HOST)
 
@@ -118,9 +135,17 @@ class DashboardServing(unittest.TestCase):
                 self.assertIn(s, (200, 201), b)
                 return b
 
+            def stops():
+                s, _, b = gw.api("GET", "/api/v1/host/logs?limit=200")
+                self.assertEqual(s, 200, b)
+                return [e["fields"].get("reason") for e in b["entries"]
+                        if e["fields"].get("event") == "host.preview_stopped"]
             post("/preview", {})
             post("/disable", {})
             self.assertEqual(self.connectors(), [])
+            # D156: disabling ends the one preview with one entry and that reason.
+            wait_for(lambda: "disabled" in stops(), 10, "disabled stop entry")
+            self.assertEqual(stops(), ["disabled"])
             # A restore brings the archive's mode with it.
             backup = post("/backups", {})
             post("/enable", {})
@@ -129,6 +154,10 @@ class DashboardServing(unittest.TestCase):
             self.assertEqual(restored["state"]["mode"], "disabled")
             self.assertEqual(self.connectors(), [])
             self.assertIsNone(gw.api("GET", app)[2]["preview_url"])
+            # D156: the restore's own cleanup ends the preview; one entry per preview started.
+            wait_for(lambda: "restore" in stops(), 10, "restore stop entry")
+            # Newest first: the restore's stop, then the earlier disable's.
+            self.assertEqual(stops(), ["restore", "disabled"])
 
     def test_shell_and_assets_only_on_management_host(self):
         with Workdir() as root:

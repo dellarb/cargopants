@@ -22,6 +22,11 @@ release tag.
   left its public link open. It now closes, as it does when you disable the app.
 - **Permanent hosting advice is complete.** The README and the startup notice now say that a real
   install needs HTTPS-only sign-in cookies, which the supplied `compose.yaml` sets (D128).
+- **The CLI works with the LAN quick start.** `cargopants link`, `push`, `deploy` and `pull` accept a
+  plain-HTTP private LAN address such as `http://192.168.1.20:8080` and warn that the key and code
+  travel unencrypted on that network; other addresses still need HTTPS (D157).
+- **Previews are recorded in the host log.** Starting and ending a public preview now writes an
+  entry with the app id and time (D156).
 
 ## v0.1.0-beta.3
 

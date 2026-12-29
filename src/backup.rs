@@ -3001,7 +3001,7 @@ impl Platform {
                 }
                 // D154: disabling an app ends its sharing, whichever way it was disabled.
                 if restored_mode == crate::platform::Mode::Disabled {
-                    rt.stop_preview().await;
+                    rt.stop_preview(&self.hostlog, "restore").await;
                 }
                 release::remove_tree(&old).ok();
                 release::remove_tree(&stage_dir).ok();

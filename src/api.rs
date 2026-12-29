@@ -4551,7 +4551,7 @@ async fn apply_app_variables(
     // D11: a running worker restarts once, through the activation path, when an ordinary
     // variable changed; platform settings apply without a restart; dormant apps stay dormant.
     let outcome = if disabling {
-        rt.stop_preview().await;
+        rt.stop_preview(&p.hostlog, "disabled").await;
         match p.stop_for_mode(&id, &rt).await {
             Ok(true) => Ok("stopped"),
             Ok(false) => Ok("dormant"),

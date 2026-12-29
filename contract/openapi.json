@@ -382,7 +382,7 @@
         ],
         "operationId": "getHostLogs",
         "summary": "Query the host log (bounded, newest first).",
-        "description": "D120. Host-level events: process start and stop, sign-ins, key and app\nchanges, host settings changes, and a mirror of every app's start, stop,\ncrash and eviction with `fields.reason` (D55). Entries carry\n`fields.event` (`host.*`). The same entries are written to the\ncontainer's stdout as JSON lines for Docker logging drivers. Filters,\npaging and bounds are those of `GET /apps/{id}/logs`; the bounds are the\nhost's `log_max_bytes` and `log_max_age_days`. Credentials are never\nlogged.\n",
+        "description": "D120. Host-level events: process start and stop, sign-ins, key and app\nchanges, host settings changes, and a mirror of every app's start, stop,\ncrash and eviction with `fields.reason` (D55), plus the start and end of\npublic previews (`host.preview_started`, `host.preview_stopped`, D156). Entries carry\n`fields.event` (`host.*`). The same entries are written to the\ncontainer's stdout as JSON lines for Docker logging drivers. Filters,\npaging and bounds are those of `GET /apps/{id}/logs`; the bounds are the\nhost's `log_max_bytes` and `log_max_age_days`. Credentials are never\nlogged.\n",
         "x-status": "implemented",
         "x-phase": 3,
         "x-scopes": [

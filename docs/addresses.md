@@ -37,7 +37,9 @@ For temporary testing, choose **Share preview** beside an enabled app’s addres
 confirm. Only host admins can share. **Copy** copies the second link. The normal
 address and app permissions stay in place. Each start gets a new public HTTPS URL.
 Choose **Stop sharing** to close the tunnel and leave the app available as usual.
-App sleep, stop, disable, deletion and container restart also end sharing.
+App sleep, stop, disable, deletion and container restart also end sharing. The host log
+(**Logs** in the dashboard) records each **Share preview** start and end with the app id
+and time.
 
 Anyone can reach the app through Cloudflare. Use test data and keep app authentication
 on. A new link may briefly show a DNS error or HTTP 530 while Cloudflare sets up

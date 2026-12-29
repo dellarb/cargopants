@@ -206,6 +206,56 @@ class Workflow(unittest.TestCase):
         self.cli("pull", "old")
         self.assertTrue((self.root / "pb_public/index.html").exists())
 
+    def test_plain_http_is_limited_to_loopback_and_private_lan(self):
+        # D157: a private LAN literal is allowed with a warning on stderr; a public name or
+        # address, and any other non-private literal, still needs HTTPS. Only the origin
+        # check is under test: a refused URL fails locally, an allowed one is probed with
+        # a short timeout (nothing listens on the synthetic addresses).
+        for url, allowed in [("http://192.0.2.10:8080", False), ("http://cargopants.example.com:8080", False),
+                             ("http://100.64.0.1:8080", False), ("http://169.254.169.254:8080", False),
+                             ("http://192.168.1.20:8080", True), ("http://10.0.0.5:8080", True),
+                             ("http://[fd00::1]:8080", True)]:
+            with self.subTest(url=url):
+                env = dict(self.env, CARGOPANTS_URL=url)
+                try:
+                    p = subprocess.run([BIN, "link", "--json"], cwd=self.root, env=env,
+                                       capture_output=True, timeout=2)
+                    out, err, rc = p.stdout, p.stderr, p.returncode
+                except subprocess.TimeoutExpired as e:
+                    out, err, rc = e.stdout or b"", e.stderr or b"", None
+                self.assertNotIn(b"test-secret", out + err)
+                if not allowed:
+                    self.assertEqual(rc, 1, (out, err))
+                    self.assertIn(b"HTTPS server origin", out)
+                else:
+                    self.assertTrue(rc is None or b"HTTPS server origin" not in out, (out, err))
+                    self.assertIn(b"unencrypted", err.lower())
+
+    def test_a_redirect_does_not_resend_the_key(self):
+        # D157: the client refuses to follow a redirect, so the key never reaches another origin.
+        seen = []
+
+        class Redirect(Gateway):
+            def do_GET(self):
+                seen.append(self.path)
+                self.send_response(302)
+                self.send_header("Location", "http://127.0.0.1:1/elsewhere")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        server = HTTPServer(("127.0.0.1", 0), Redirect)
+        thread = threading.Thread(target=server.serve_forever, args=(0.02,))
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        env = dict(self.env, CARGOPANTS_URL=f"http://127.0.0.1:{server.server_port}")
+        p = subprocess.run([BIN, "push", "--skip-build", "--json"], cwd=self.root, env=env,
+                           capture_output=True, timeout=10)
+        self.assertEqual(p.returncode, 1, (p.stdout, p.stderr))
+        self.assertNotIn(b"test-secret", p.stdout + p.stderr)
+        self.assertEqual(seen, ["/api/v1/info"])
+
 
 if __name__ == "__main__":
     unittest.main()
