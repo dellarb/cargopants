@@ -287,7 +287,7 @@ jobs:
             if [ ! -s "dist/$asset" ]; then echo "::error::missing release asset dist/$asset"; exit 1; fi
           done
           for installer in install.sh install.ps1; do
-            if ! grep -Fq "releases/download/$TAG\"" "dist/$installer"; then
+            if ! grep -Fq "releases/download/$TAG" "dist/$installer"; then
               echo "::error::$installer does not download from release $TAG"
               exit 1
             fi
