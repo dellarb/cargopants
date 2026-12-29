@@ -909,7 +909,7 @@
     var text = state.lanBase
       ? "Apps have temporary addresses on your network, like " + appUrl("app1.localhost") + ". This is plain HTTP, so use trusted networks only. If app links don't open, your router may be blocking sslip.io. "
       : "App links ending in .localhost work only on the computer running " + productLabel() + ". With the quick start, other devices can open http://<server IP>" + port + ". ";
-    slot.appendChild(alertBox("info", state.lanBase ? "LAN testing is ready" : "Local testing",
+    slot.appendChild(alertBox(state.lanBase ? "info" : "warning", state.lanBase ? "LAN testing is ready" : "Local testing",
       el("span", null, text + "For permanent hosting, set BASE_DOMAIN and HTTPS: ", docs)));
   }
 
