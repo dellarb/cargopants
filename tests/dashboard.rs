@@ -192,11 +192,7 @@ async fn dashboard_assets_cover_every_planned_flow_without_persisting_credential
         "test endpoint wired"
     );
     // D150: the unset-management-host banner hook and its settings field.
-    for needle in [
-        "management_host_defaulted",
-        "Local testing",
-        "host-banner",
-    ] {
+    for needle in ["management_host_defaulted", "Local testing", "host-banner"] {
         assert!(
             both.contains(needle) || js.contains(needle),
             "dashboard is missing the D150 banner hook: {needle}"

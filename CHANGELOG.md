@@ -12,11 +12,29 @@ assets (six binaries, `install.sh`, `install.ps1`, licences and `SHA256SUMS`). A
 match the versions in `Cargo.toml` and `cli/Cargo.toml`. The installers download from their own
 release tag.
 
+## v0.1.0-beta.3
+
+- **Temporary Cloudflare previews.** On an app's page in the dashboard, a host admin can choose
+  **Share preview** to give a deployed app a public HTTPS link through a Cloudflare Quick Tunnel;
+  **Stop sharing** closes it. The link is bound to that one app and ends with the tunnel. See
+  [public previews](docs/addresses.md#public-previews).
+- **Steadier CPU reading.** The dashboard's app CPU column and gauge now report a 30-second moving
+  average instead of the last 2 seconds, so an app that handles a request every few seconds no
+  longer flickers between idle and busy. 100% still means one logical core (D155).
+- **Clearer first run on a LAN.** Each app row and its detail page have an **Open app** button and
+  the full clickable address; a sleeping on-demand app reads **ready**; the dashboard says
+  **management key**; the setup banner on an unset address is a warning. The README quick start is
+  a numbered set of steps that states the network exposure.
+- **App ID field accepts pastes.** The New app ID field now removes invalid characters from a
+  paste, dictation or autofill and says what it removed, instead of rejecting the whole insertion.
+- **Installer URLs name this release.** `install.sh` and `install.ps1` below install this tag;
+  GitHub's `releases/latest` never serves a pre-release (D153).
+
 ## CLI 0.1.0
 
 - Prebuilt `cargopants` client for Linux, macOS and Windows (x64 and ARM64) with checksum-pinned
   one-line installers, attached to each release tag with the server image. Install with
-  `https://github.com/dellarb/cargopants/releases/download/v0.1.0-beta.2/install.sh` or `install.ps1`
+  `https://github.com/dellarb/cargopants/releases/download/v0.1.0-beta.3/install.sh` or `install.ps1`
   (D153).
   See [the command-line guide](docs/cli.md).
 
