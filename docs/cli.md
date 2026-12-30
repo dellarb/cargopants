@@ -51,7 +51,10 @@ cargopants deploy
 Enter the dashboard's address (for example, `https://cargopants.mydomain.com`) and an [app key](keys.md) from **Keys**.
 Use **Upload code** and **Deploy & manage** for this workflow. The client selects a single eligible
 app automatically. With several eligible apps, type to filter and press Enter to choose one.
-It uploads your code as a new release and makes that version live.
+It uploads your code as a new release, makes that version live and prints the app's address.
+On the LAN quick start that is the temporary plain-HTTP address the dashboard links to, such as
+`http://app1.192-168-1-20.sslip.io:8080`; with a configured domain it is the app's normal
+`https://` address. The `--json` result carries the same URL as `url`.
 
 Each directory gets its own link. Any command can set it up on first use.
 Run `cargopants link` to change it. Use HTTPS except on loopback (`http://cargopants.localhost:8080`

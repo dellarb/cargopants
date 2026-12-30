@@ -63,7 +63,9 @@ server at `192.168.1.20`.
 
 - The addresses are temporary and plain HTTP: use a trusted network only. They follow the IP you last
   signed in from, so they change if the server's address does. Your apps' saved names don't change, and
-  PocketBase's Application URL is not set to them.
+  PocketBase's Application URL is not set to them. `cargopants deploy` prints the same LAN address the
+  dashboard links to; `PUBLIC_URL_PRIMARY` stays `https://<primary hostname>`, so apps that
+  build links from it still need a real domain.
 - They rely on [sslip.io](https://sslip.io) wildcard DNS. If links don't open, your router or DNS resolver
   is probably filtering private addresses. The dashboard at the IP address keeps working.
 - Private IPv4 addresses only (`10.x`, `172.16-31.x`, `192.168.x`). This stops as soon as you set

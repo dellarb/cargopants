@@ -32,6 +32,40 @@ pub struct Api {
 }
 
 impl Api {
+    /// D158: the app URL a person can open. The gateway returns the working URL for its mode
+    /// (D152's LAN base in automatic LAN mode); when it names a `.localhost` host that the
+    /// linked server (a private LAN address) cannot use as-is, the same LAN address rule the
+    /// dashboard applies (D152) is derived here instead. A configured domain, HTTPS URL or a
+    /// loopback link is returned unchanged.
+    pub fn display_url(&self, url: &str) -> String {
+        let Ok(parsed) = Url::parse(url) else {
+            return url.to_string();
+        };
+        let Some(host) = parsed.host_str() else {
+            return url.to_string();
+        };
+        let Some(label) = host
+            .strip_suffix(".localhost")
+            .filter(|l| !l.is_empty() && !l.contains('.'))
+        else {
+            return url.to_string();
+        };
+        let Ok(server) = Url::parse(&self.link.url) else {
+            return url.to_string();
+        };
+        let Some(ip) = server.host_str().and_then(|h| {
+            h.parse::<std::net::Ipv4Addr>()
+                .ok()
+                .filter(|v4| v4.is_private())
+        }) else {
+            return url.to_string();
+        };
+        let port = server.port_or_known_default().unwrap_or(80);
+        format!(
+            "http://{label}.{}.sslip.io:{port}",
+            ip.to_string().replace('.', "-")
+        )
+    }
     pub fn request(&self, method: Method, path: &str) -> RequestBuilder {
         self.client
             .request(
@@ -364,5 +398,51 @@ mod tests {
         let _ = TcpStream::connect(address);
         server.join().unwrap();
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    /// D158: the printed app URL is the one that works. A `.localhost` URL is kept as the
+    /// server gave it on loopback; a LAN link derives the D152 address the dashboard links
+    /// to, and a configured domain or HTTPS URL is never rewritten.
+    #[test]
+    fn the_printed_app_url_uses_the_usable_lan_address() {
+        let api = |server: &str| Api {
+            client: cli_client(&Url::parse(server).unwrap()),
+            link: Link {
+                url: server.to_string(),
+                key: String::new(),
+                app: String::new(),
+            },
+            app: App {
+                id: "notes".into(),
+                hostname: "notes.localhost".into(),
+                pocketbase: "0.43.3".into(),
+            },
+        };
+        let lan = api("http://192.168.1.20:8080");
+        assert_eq!(
+            lan.display_url("http://notes.localhost:8080"),
+            "http://notes.192-168-1-20.sslip.io:8080"
+        );
+        // Already the LAN address the gateway derived, or a configured HTTPS URL: unchanged.
+        assert_eq!(
+            lan.display_url("http://notes.192-168-1-20.sslip.io:8080"),
+            "http://notes.192-168-1-20.sslip.io:8080"
+        );
+        assert_eq!(
+            lan.display_url("https://notes.example.test"),
+            "https://notes.example.test"
+        );
+        // A loopback link keeps the `.localhost` URL the dashboard shows there.
+        let local = api("http://cargopants.localhost:8080");
+        assert_eq!(
+            local.display_url("http://notes.localhost:8080"),
+            "http://notes.localhost:8080"
+        );
+        // A name that is not a private address (e.g. an HTTPS server) is left alone.
+        let remote = api("https://cargopants.example.test");
+        assert_eq!(
+            remote.display_url("http://notes.localhost:8080"),
+            "http://notes.localhost:8080"
+        );
     }
 }

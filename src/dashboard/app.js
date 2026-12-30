@@ -905,12 +905,12 @@
     while (slot.firstChild) slot.removeChild(slot.firstChild);
     if (!state.authenticated || !state.hostDefaulted) return;
     var port = location.port ? ":" + location.port : "";
-    var docs = el("a", { href: config.installDocs, target: "_blank", rel: "noopener noreferrer" }, "Install guide");
+    var docs = el("a", { href: config.installDocs, target: "_blank", rel: "noopener noreferrer" }, "Setup guide");
     var text = state.lanBase
-      ? "Apps have temporary addresses on your network, like " + appUrl("app1.localhost") + ". This is plain HTTP, so use trusted networks only. If app links don't open, your router may be blocking sslip.io. "
-      : "App links ending in .localhost work only on the computer running " + productLabel() + ". With the quick start, other devices can open http://<server IP>" + port + ". ";
-    slot.appendChild(alertBox(state.lanBase ? "info" : "warning", state.lanBase ? "LAN testing is ready" : "Local testing",
-      el("span", null, text + "For permanent hosting, set BASE_DOMAIN and HTTPS: ", docs)));
+      ? "This is a trial on your local network. Apps get temporary plain-HTTP addresses like " + appUrl("app1.localhost") + ", so use it only on a network you trust. Those addresses need sslip.io DNS; if an app link doesn't open, your router is probably blocking it. "
+      : "This is a trial on this computer: app links end in .localhost and open only here. From another device on your network, open http://<server IP>" + port + ". ";
+    slot.appendChild(alertBox(state.lanBase ? "info" : "warning", state.lanBase ? "Trial on your network" : "Trial on this computer",
+      el("span", null, text + "For a real website, set BASE_DOMAIN and put HTTPS in front: ", docs)));
   }
 
   /* D84: the image's PocketBase catalogue (oldest first) and the default for new apps. */
@@ -1021,7 +1021,8 @@
     card.appendChild(errorSlot);
     card.appendChild(form);
     card.appendChild(el("p", { class: "small muted login-note" },
-      "Use the management key from your Compose file or .env, or check the Docker Compose logs if no key was configured."));
+      "Your management key is in the Compose file or .env you started " + productLabel() + " with. ",
+      "If you didn't set one, run ", el("code", null, "docker compose logs"), " and the key is printed there."));
     wrap.appendChild(card);
     replaceMain(wrap);
     keyInput.focus();
@@ -1586,7 +1587,7 @@
         run(button, function () { return fillWithSample(app); });
       }));
     var dialog = openStep("What goes in " + app.id + "?", [
-      el("p", { class: "muted" }, "It's ready at ", el("span", { class: "mono" }, shownHost(app.hostname)), "."),
+      el("p", { class: "muted" }, "It's ready at ", el("span", { class: "mono" }, appUrl(app.hostname)), "."),
       cards, alertSlot, el("div", { class: "modal-actions" }, later),
     ], function () { goToApp(app.id); });
   }
@@ -2529,10 +2530,10 @@
   /* An SVG bar: CSS may not set widths inline under this page's CSP, but SVG
    * geometry attributes are markup. `parts` is [{ value, className }] summed
    * against `total`; a non-zero part keeps a sliver so it never vanishes. */
-  function meterBar(parts, total, label, split) {
+  function meterBar(parts, total, label) {
     var ns = "http://www.w3.org/2000/svg";
     var svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("class", "meter" + (split ? " split" : ""));
+    svg.setAttribute("class", "meter");
     svg.setAttribute("viewBox", "0 0 100 8");
     svg.setAttribute("preserveAspectRatio", "none");
     svg.setAttribute("role", "img");
@@ -2550,12 +2551,48 @@
       var r = document.createElementNS(ns, "rect");
       r.setAttribute("class", "meter-fill " + (p.className || ""));
       r.setAttribute("x", String(x));
-      r.setAttribute("width", String(split ? Math.max(0.6, w - 0.6) : w));
+      r.setAttribute("width", String(w));
       r.setAttribute("height", "8");
       svg.appendChild(r);
       x += w;
     });
     return el("div", { class: "meter-wrap" }, svg);
+  }
+
+  /* Without an allowance: one short bar per kind, sized against the largest kind, each
+   * with its label and size. It reads as a breakdown of the storage, not as a gauge. */
+  function compositionBars(rows) {
+    var ns = "http://www.w3.org/2000/svg";
+    var max = Math.max.apply(null, rows.map(function (r) { return r.value || 0; }).concat([1]));
+    var wrap = el("div", { class: "composition", role: "img", "aria-label": rows.map(function (r) {
+      return r.label + " " + api.formatBytes(r.value || 0);
+    }).join(", ") });
+    rows.forEach(function (r) {
+      var svg = document.createElementNS(ns, "svg");
+      svg.setAttribute("class", "meter composition-bar");
+      svg.setAttribute("viewBox", "0 0 100 6");
+      svg.setAttribute("preserveAspectRatio", "none");
+      svg.setAttribute("aria-hidden", "true");
+      var track = document.createElementNS(ns, "rect");
+      track.setAttribute("class", "meter-track");
+      track.setAttribute("width", "100");
+      track.setAttribute("height", "6");
+      track.setAttribute("rx", "2");
+      svg.appendChild(track);
+      if (r.value) {
+        var fill = document.createElementNS(ns, "rect");
+        fill.setAttribute("class", "meter-fill " + r.className);
+        fill.setAttribute("width", String(Math.max(1.5, Math.round((r.value / max) * 1000) / 10)));
+        fill.setAttribute("height", "6");
+        fill.setAttribute("rx", "2");
+        svg.appendChild(fill);
+      }
+      wrap.appendChild(el("div", { class: "composition-row" },
+        el("span", { class: "composition-label" }, el("span", { class: "swatch " + r.className, "aria-hidden": "true" }), r.label),
+        svg,
+        el("strong", { class: "composition-size" }, api.formatBytes(r.value || 0))));
+    });
+    return wrap;
   }
 
   function buildResourcesCard(app) {
@@ -2595,13 +2632,24 @@
       el("li", null, el("span", { class: "swatch data", "aria-hidden": "true" }), "Data ", el("strong", null, api.formatBytes(data))),
       el("li", null, el("span", { class: "swatch releases", "aria-hidden": "true" }), "Releases ", el("strong", null, api.formatBytes(rel))),
       el("li", null, el("span", { class: "swatch logs", "aria-hidden": "true" }), "Logs ", el("strong", null, api.formatBytes(logs))));
+    // With an allowance the bar shows how much of it is used. Without one there is no
+    // capacity to be "nearly full" of: the storage is shown as what it is made of, one bar
+    // per kind, sized against the largest kind and never a full-width gauge (no fake %).
     gauges.appendChild(el("div", { class: "gauge gauge-wide" },
-      el("div", { class: "gauge-label" }, "Storage"),
+      el("div", { class: "gauge-label" }, allowance ? "Storage" : "Storage used"),
       el("div", { class: "gauge-value" }, api.formatBytes(used)),
-      meterBar([{ value: data, className: "data" }, { value: rel, className: "releases" }, { value: logs, className: "logs" }], allowance || used,
-        "Storage: data " + api.formatBytes(data) + ", releases " + api.formatBytes(rel) + ", logs " + api.formatBytes(logs), !allowance),
-      el("div", { class: "gauge-note" }, allowance ? "of " + api.formatBytes(allowance) + " allowance" : "No storage allowance"),
-      legend));
+      allowance
+        ? meterBar([{ value: data, className: "data" }, { value: rel, className: "releases" }, { value: logs, className: "logs" }], allowance,
+          "Storage: data " + api.formatBytes(data) + ", releases " + api.formatBytes(rel) + ", logs " + api.formatBytes(logs))
+        : compositionBars([
+          { label: "Data", value: data, className: "data" },
+          { label: "Releases", value: rel, className: "releases" },
+          { label: "Logs", value: logs, className: "logs" },
+        ]),
+      allowance
+        ? el("div", { class: "gauge-note" }, "of " + api.formatBytes(allowance) + " allowance")
+        : el("div", { class: "gauge-note" }, "No allowance set, so there is no limit"),
+      allowance ? legend : null));
     card.appendChild(gauges);
     if (res.storage_over_allowance) {
       card.appendChild(alertBox("warning", "Over storage allowance", "Workers over the limit are stopped and may restart after a cooldown."));
@@ -2827,7 +2875,7 @@
       body: el(
         "div",
         null,
-        el("p", null, "Restores release v" + row.release + " (" + (BACKUP_TYPE_LABELS[row.type] || row.type).toLowerCase() + " backup) over this app. The app stops briefly while the archive is verified; if the restored app does not start, the previous release, configuration, data, identity and variables are put back."),
+        el("p", null, "Restores release " + api.versionLabel(row.release) + " (" + (BACKUP_TYPE_LABELS[row.type] || row.type).toLowerCase() + " backup) over this app. The app stops briefly while the archive is verified; if the restored app does not start, the previous release, configuration, data, identity and variables are put back."),
         row.pocketbase ? el("p", { class: "small muted" }, "Restoring the data also returns the app to PocketBase " + row.pocketbase + ", the version it was captured with.") : null,
         el("div", { class: "stack" }, boxes.variables.label, boxes.data.label),
         el("p", { class: "small muted" }, "Anything written after that moment is lost for the parts you restore. Host keys, routes and backup policy stay unchanged."),
@@ -2839,7 +2887,7 @@
           method: "POST",
           body: { id: row.id, confirm: true, variables: boxes.variables.input.checked, data: boxes.data.input.checked },
         });
-        toast("success", "Restored backup " + row.short_id + " (v" + result.release + ") over v" + result.previous_release + ".");
+        toast("success", "Restored backup " + row.short_id + " (" + api.versionLabel(result.release) + ") over " + api.versionLabel(result.previous_release) + ".");
       },
     }).then(function (done) {
       if (done) (opts.restored || opts.reload)();
@@ -3543,7 +3591,7 @@
       var versions = selected.slice();
       confirmDialog({
         title: "Delete " + versions.length + (versions.length === 1 ? " release?" : " releases?"),
-        body: "Their files are removed: " + versions.map(function (v) { return "v" + v; }).join(", ") + ". Upload the same archives again to bring them back.",
+        body: "Their files are removed: " + versions.map(api.versionLabel).join(", ") + ". Upload the same archives again to bring them back.",
         confirmLabel: "Delete " + (versions.length === 1 ? "release" : "releases"),
         danger: true,
         action: async function () {
@@ -3552,7 +3600,7 @@
             try {
               await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/releases/" + encodeURIComponent(versions[i]), { method: "DELETE" });
             } catch (err) {
-              failed.push("v" + versions[i]);
+              failed.push(api.versionLabel(versions[i]));
             }
           }
           var done = versions.length - failed.length;
@@ -3626,13 +3674,14 @@
       var base = el("select");
       if (!active) base.appendChild(el("option", { value: "" }, "Start empty"));
       bases.forEach(function (r) {
-        base.appendChild(el("option", { value: r.version, selected: r.active }, r.version + (r.active ? " (live)" : " (pending)")));
+        base.appendChild(el("option", { value: r.version, selected: r.active }, api.versionLabel(r.version) + (r.active ? " (live)" : " (pending)")));
       });
       var baseField = field("Start from", base);
       baseField.hidden = !bases.length;
       var folderField = el("div", { class: "hint" }, "Only pb_public, pb_hooks and pb_migrations are included. Local pb_data stays on your device.");
       var filesField = field("Destination folder", dest, "Use a PocketBase folder or a subfolder such as pb_public/images.");
       var preview = el("div", { "aria-live": "polite", class: "release-preview" });
+      var archivePreview = el("div", { "aria-live": "polite", class: "release-preview archive-preview" });
       var clears = api.releaseFolders.map(function (name) { return el("input", { type: "checkbox", value: name }); });
       var clearOptions = el("details", null, el("summary", null, "Clear folders"), clears.map(function (box) {
         return el("label", { class: "row" }, box, "Clear " + box.value);
@@ -3641,8 +3690,9 @@
         field("Release version", version, "PocketBase " + app.pocketbase + " · Deploy separately after upload."));
       // The first release has nothing to replace, so uploading it is enough to go live.
       var deployNow = checkbox("Deploy it straight away", !active);
+      var archiveHint = el("span", null, "ZIP (max 64 MiB): put manifest.json at the root alongside any pb_public/, pb_hooks/ and pb_migrations/ folders. ");
       var archive = el("div", { class: "hint" },
-        "ZIP (max 64 MiB): put manifest.json at the root alongside any pb_public/, pb_hooks/ and pb_migrations/ folders.",
+        archiveHint,
         el("div", { class: "row" },
           el("a", { href: "/assets/packaging.txt", target: "_blank", rel: "noopener" }, "Archive packaging guide"),
           el("a", { href: "/assets/sample-app.zip", download: true }, "Download the sample ZIP")));
@@ -3654,8 +3704,68 @@
             chosen.length === 1 ? chosen[0].name + " · " + api.formatBytes(chosen[0].size) : chosen.length + " files");
         clears.forEach(function (box) { box.checked = false; });
         review();
+        showArchive();
       }
       applyDrop = function (incoming) { choose(incoming, true); };
+
+      /* A chosen archive keeps its version and layout on screen: names and counts from the
+         archive's own directory, with the manifest's version when it can be read here. The
+         server still validates the archive on upload. */
+      var archiveShown = 0;
+      function showArchive() {
+        var token = ++archiveShown;
+        archivePreview.replaceChildren();
+        if (mode !== "archive" || !chosen.length) return;
+        var file = chosen[0];
+        var kind = /\.(tgz|tar\.gz|tar)$/i.test(file.name) ? "tar" : "zip";
+        archivePreview.appendChild(el("div", { class: "row" }, el("strong", null, file.name), api.formatBytes(file.size)));
+        if (kind !== "zip") {
+          archivePreview.appendChild(el("p", { class: "hint" }, "A tar archive: its version and layout are checked on upload."));
+          return;
+        }
+        archivePreview.appendChild(el("p", { class: "hint" }, "Reading the archive…"));
+        file.arrayBuffer().then(function (buffer) {
+          return api.zipSummary(new Uint8Array(buffer));
+        }).then(function (info) {
+          if (token !== archiveShown || !archivePreview.isConnected) return;
+          archivePreview.replaceChildren(el("div", { class: "row" }, el("strong", null, file.name), api.formatBytes(file.size)));
+          if (!info) {
+            archivePreview.appendChild(alertBox("warning", null, "This file is not a readable ZIP archive."));
+            return;
+          }
+          var versionText = info.version || "read on upload";
+          var fields = el("div", { class: "archive-facts" },
+            el("span", null, el("span", { class: "muted" }, "Version "), el("strong", { class: "mono" }, versionText)));
+          if (info.pocketbase) {
+            fields.appendChild(el("span", null, el("span", { class: "muted" }, "PocketBase "), el("span", { class: "mono" }, info.pocketbase)));
+          }
+          archivePreview.appendChild(fields);
+          if (info.name || info.description) {
+            archivePreview.appendChild(el("p", { class: "small" }, [info.name, info.description].filter(Boolean).join(" · ")));
+          }
+          var layout = api.zipLayout(info.entries);
+          var parts = [];
+          ["pb_public", "pb_hooks", "pb_migrations"].forEach(function (name) {
+            if (layout.folders[name]) parts.push(name + "/ · " + layout.folders[name]);
+          });
+          archivePreview.appendChild(el("div", { class: "archive-folders" },
+            parts.length ? parts.map(function (p) { return el("span", { class: "mono small" }, p); }) : el("span", { class: "muted small" }, "No pb_public/, pb_hooks/ or pb_migrations/ folders")));
+          archivePreview.appendChild(el("details", { class: "archive-files" },
+            el("summary", null, "Contents ·  " + info.entries.filter(function (e) { return !e.path.endsWith("/"); }).length + " files"),
+            info.entries.filter(function (e) { return !e.path.endsWith("/"); }).map(function (e) {
+              return el("div", null, e.path === "manifest.json" ? el("strong", null, e.path) : e.path);
+            })));
+          if (info.error) archivePreview.appendChild(el("p", { class: "hint" }, info.error));
+          if (layout.other.length) {
+            archivePreview.appendChild(el("p", { class: "hint" }, "Outside the three folders: " + layout.other.slice(0, 3).join(", ") +
+              (layout.other.length > 3 ? " and " + (layout.other.length - 3) + " more" : "")));
+          }
+        }).catch(function () {
+          if (token !== archiveShown || !archivePreview.isConnected) return;
+          archivePreview.replaceChildren(el("div", { class: "row" }, el("strong", null, file.name), api.formatBytes(file.size)),
+            el("p", { class: "hint" }, "The archive's version and layout are checked on upload."));
+        });
+      }
 
       function selectedBase() { return bases.find(function (r) { return r.version === base.value; }); }
       function selection() {
@@ -3666,6 +3776,7 @@
       }
       function review() {
         archive.hidden = chosen.length > 0 && mode !== "archive";
+        archiveHint.hidden = chosen.length > 0 && mode === "archive";
         builder.hidden = mode === "archive";
         filesField.hidden = mode !== "files";
         folderField.hidden = mode !== "folder";
@@ -3699,8 +3810,9 @@
         confirmDiscard: true,
         saveLabel: "Upload",
         busyLabel: "Uploading…",
+        className: "modal-upload",
         nodes: [
-          uploadZone, archive, builder,
+          uploadZone, archive, archivePreview, builder,
           deployNow.label,
           dialogAlert,
           notesField,
@@ -3740,7 +3852,7 @@
             headers: headers,
           });
           var rel = uploaded && uploaded.release;
-          alertSlot.replaceChildren(alertBox("success", null, uploaded && uploaded.created === false ? "Identical release already existed" + (rel ? " (v" + rel.version + ")" : "") + " — its stored note was left as it was." : "Uploaded" + (rel ? " v" + rel.version : "") + " — not activated yet."));
+          alertSlot.replaceChildren(alertBox("success", null, uploaded && uploaded.created === false ? "Identical release already existed" + (rel ? " (" + api.versionLabel(rel.version) + ")" : "") + " — its stored note was left as it was." : "Uploaded" + (rel ? " " + api.versionLabel(rel.version) : "") + " — not activated yet."));
           await loadReleases();
           if (deployNow.input.checked && rel && !rel.active) runActivation(app, rel.version, alertSlot, loadReleases);
         },
@@ -3808,7 +3920,7 @@
         releases.forEach(function (rel, index) {
           var tr = buildReleaseRow(app, rel, verbs[index], alertSlot, loadReleases);
           if (verbs[index]) {
-            var box = el("input", { type: "checkbox", value: rel.version, "aria-label": "Select v" + rel.version });
+            var box = el("input", { type: "checkbox", value: rel.version, "aria-label": "Select " + api.versionLabel(rel.version) });
             box.addEventListener("change", syncSelection);
             rowBoxes.push(box);
             tr.firstChild.appendChild(box);
@@ -3860,13 +3972,13 @@
 
   function buildReleaseRow(app, rel, verb, alertSlot, reload) {
     var versionCell = el("td", { class: "hash-cell", "data-label": "Version" });
-    versionCell.appendChild(el("strong", null, "v" + rel.version));
+    versionCell.appendChild(el("strong", { class: "release-version", title: rel.version }, api.versionLabel(rel.version)));
     if (rel.active || (rel.staged && verb === "Deploy")) versionCell.appendChild(document.createTextNode(" "));
     if (rel.active) versionCell.appendChild(badge("Active", "ok dot"));
     if (rel.staged && verb === "Deploy") versionCell.appendChild(badge("Staged", "info"));
     var hash = rel.content_hash.replace(/^sha256:/, "");
     versionCell.appendChild(el("div", { class: "mono small muted", title: rel.content_hash }, hash.slice(0, 12)));
-    versionCell.setAttribute("data-sort", "v" + rel.version);
+    versionCell.setAttribute("data-sort", rel.version);
     var manifest = rel.manifest || {};
     var details = el("td", { "data-label": "Name / description" });
     if (manifest.name) details.appendChild(el("div", { class: "small" }, manifest.name));
@@ -3886,7 +3998,7 @@
     if (verb) {
       var rollback = verb === "Rollback";
       var activateBtn = el("button", { type: "button", class: "button small " + (rollback ? "danger" : "primary") }, verb);
-      activateBtn.setAttribute("aria-label", verb + " v" + rel.version);
+      activateBtn.setAttribute("aria-label", verb + " " + api.versionLabel(rel.version));
       if (rel.runnable === false) {
         activateBtn.disabled = true;
         activateBtn.title = "Built for PocketBase " + manifest.pocketbase + "; this app runs " + app.pocketbase + ".";
@@ -3898,13 +4010,13 @@
       var deleteBtn = el("button", { type: "button", class: "button danger small" }, "Delete");
       deleteBtn.addEventListener("click", function () {
         confirmDialog({
-          title: "Delete release v" + rel.version + "?",
+          title: "Delete release " + api.versionLabel(rel.version) + "?",
           body: "Its files are removed. Upload the same archive again to bring it back.",
           confirmLabel: "Delete release",
           danger: true,
           action: async function () {
             await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/releases/" + encodeURIComponent(rel.version), { method: "DELETE" });
-            toast("success", "Release v" + rel.version + " deleted.");
+            toast("success", "Release " + api.versionLabel(rel.version) + " deleted.");
           },
         }).then(function (done) {
           if (done) reload();
@@ -3921,10 +4033,10 @@
     verb = verb || "Activate";
     var rollback = verb === "Rollback";
     var body = rollback
-      ? alertBox("error", "Rollback changes code, not data.", "v" + version + " will use the current data, including any migrations by newer releases. Restore a deploy backup to roll back data too.")
+      ? alertBox("error", "Rollback changes code, not data.", api.versionLabel(version) + " will use the current data, including any migrations by newer releases. Restore a deploy backup to roll back data too.")
       : "The app pauses briefly while the new release starts. If it fails, the previous code is restarted; data and migrations are not rolled back.";
     var confirmed = await confirmDialog({
-      title: rollback ? "Roll back to v" + version + "?" : verb + " v" + version + "?",
+      title: rollback ? "Roll back to " + api.versionLabel(version) + "?" : verb + " " + api.versionLabel(version) + "?",
       body: body,
       confirmLabel: rollback ? "Roll back" : verb,
       danger: rollback,
@@ -3934,7 +4046,7 @@
 
   async function runActivation(app, version, alertSlot, reload) {
     while (alertSlot.firstChild) alertSlot.removeChild(alertSlot.firstChild);
-    var pending = alertBox("warning", "Activating v" + version + "…", "Activation is running. You can leave this page; check Releases for the result.");
+    var pending = alertBox("warning", "Activating " + api.versionLabel(version) + "…", "Activation is running. You can leave this page; check Releases for the result.");
     alertSlot.appendChild(pending);
     try {
       var result = await transport.request("/api/v1/apps/" + encodeURIComponent(app.id) + "/active", {
@@ -3942,7 +4054,7 @@
         body: { version: version },
       });
       pending.remove();
-      alertSlot.appendChild(alertBox("success", "Outcome: " + (result && result.outcome), "Attempted v" + version + ", now active: " + (result && result.active_version ? "v" + result.active_version : "none") + "."));
+      alertSlot.appendChild(alertBox("success", "Outcome: " + (result && result.outcome), "Attempted " + api.versionLabel(version) + ", now active: " + (result && result.active_version ? api.versionLabel(result.active_version) : "none") + "."));
     } catch (err) {
       pending.remove();
       if (err && err.code === "activation_timeout") {
@@ -3953,7 +4065,7 @@
         if (d.errors && d.errors.length) {
           var list = el("ul", null);
           d.errors.forEach(function (e) {
-            list.appendChild(el("li", null, "v" + e.version + " · " + e.stage + ": " + e.message));
+            list.appendChild(el("li", null, api.versionLabel(e.version) + " · " + e.stage + ": " + e.message));
           });
           alertSlot.appendChild(alertBox("warning", "Start errors", list));
         }
@@ -4007,7 +4119,7 @@
         var last = view.last;
         var okOutcome = last.outcome === "activated" || last.outcome === "unchanged";
         alertSlot.appendChild(
-          alertBox(okOutcome ? "success" : "error", "Final outcome: " + (last.outcome || "—"), "Attempted v" + last.attempted_version + (last.recovery ? " · recovery: " + last.recovery : "") + (last.data_may_have_changed ? " · data may have changed" : ""))
+          alertBox(okOutcome ? "success" : "error", "Final outcome: " + (last.outcome || "—"), "Attempted " + api.versionLabel(last.attempted_version) + (last.recovery ? " · recovery: " + last.recovery : "") + (last.data_may_have_changed ? " · data may have changed" : ""))
         );
         if (last.errors && last.errors.length) alertSlot.appendChild(detailsPre(last.errors));
         return;
@@ -4044,7 +4156,7 @@
       var matching = api.releasesFor(releases, targetSelect.value);
       releaseSelect.appendChild(el("option", { value: "" }, "Keep the current release"));
       matching.forEach(function (r) {
-        releaseSelect.appendChild(el("option", { value: r.version }, "v" + r.version));
+        releaseSelect.appendChild(el("option", { value: r.version }, api.versionLabel(r.version)));
       });
       hint.textContent = "The current release keeps its files and is stored as a new version for PocketBase " + targetSelect.value + ". If your code needs changes for it, upload a release built for that version and pick it here.";
     }
@@ -4069,7 +4181,7 @@
           body: Object.assign({ pocketbase: targetSelect.value, confirm: true },
             releaseSelect.value ? { release: releaseSelect.value } : {}),
         });
-        toast("success", "Now on PocketBase " + result.pocketbase + " with v" + result.release + ".");
+        toast("success", "Now on PocketBase " + result.pocketbase + " with " + api.versionLabel(result.release) + ".");
         renderRoute();
       },
     });
@@ -5011,7 +5123,7 @@
     var errorSlot = el("div", null);
     var cancelBtn = el("button", { type: "button", class: "button" }, "Cancel");
     var saveBtn = el("button", { type: "button", class: "button primary" }, opts.saveLabel || "Save");
-    var modal = el("div", { class: "modal modal-wide", role: "dialog", "aria-modal": "true" });
+    var modal = el("div", { class: "modal modal-wide" + (opts.className ? " " + opts.className : ""), role: "dialog", "aria-modal": "true" });
     modal.appendChild(el("h2", null, opts.title));
     opts.nodes.forEach(function (n) { modal.appendChild(n); });
     modal.appendChild(errorSlot);
@@ -5568,11 +5680,11 @@
   ];
 
   var KEY_PERMISSION_COLUMNS = [
-    { key: "upload_releases", name: "Upload code", head: "Upload code",
+    { key: "upload_releases", name: "Upload code", head: "Upload code", sub: "upload only",
       help: "Stage release bundles without running them" },
-    { key: "deploy", name: "Deploy & manage", head: "Deploy & manage",
+    { key: "deploy", name: "Deploy & manage", head: "Deploy & manage", sub: "make live, settings",
       help: "Activate, roll back or delete releases, control app availability, change variables and secrets, read and clear logs and manage external domains" },
-    { key: "data_access", name: "Data access", head: "Data access",
+    { key: "data_access", name: "Data access", head: "Data access", sub: "app records",
       help: "Read, create, update and delete records in current and future ordinary collections. Bypasses app rules. Excludes auth and system collections." },
   ];
 
@@ -5979,7 +6091,9 @@
     var permHead = el("div", { class: "perm-row perm-head", "aria-hidden": "true" },
       el("span", null, "App"),
       KEY_PERMISSION_COLUMNS.map(function (col) {
-        return el("span", { class: "perm-col", title: col.help || "", "aria-label": col.help || null }, col.head);
+        return el("span", { class: "perm-col", title: col.help || "", "aria-label": col.help || null },
+          el("span", { class: "perm-name" }, col.head),
+          el("span", { class: "perm-sub" }, col.sub));
       }));
     var appRowsStack = el("div", { class: "perm-grid" }, [permHead].concat(appScopeRows.map(function (r) { return r.row; })));
     // D64: the optional duties. Both default off; the maximum box reads
@@ -6001,7 +6115,7 @@
     // D64: pick existing apps, or create one that replaces the wizard window (the
     // dialog scrolls, and the grid needs the room). An app made there is a real host app
     // (the same call the Apps page makes) and stays even if the wizard is cancelled.
-    var newAppBtn = el("button", { type: "button", class: "button small" }, "New app");
+    var newAppBtn = el("button", { type: "button", class: "button small", title: "Makes a new, empty app on this host now and adds it to this key. It stays if you cancel." }, "Make new app");
     var inlineCreated = false;
     var savedSettings = false;
     var appsWrap = el("div", { class: "key-section" },
@@ -6041,7 +6155,7 @@
         row.setPermissions(entry.permissions);
       });
     }
-    var appsEmpty = el("p", { class: "muted small" }, "There are no apps yet. Create one with New app, or tick Create apps above to let this key create its own.");
+    var appsEmpty = el("p", { class: "muted small" }, "There are no apps yet. Use Make new app, or tick Create apps above to let this key create its own.");
     appsEmpty.hidden = !!appScopeRows.length;
     appsWrap.insertBefore(appsEmpty, appRowsStack.nextSibling);
     // D64: New app swaps the whole dialog for a one-field pane and comes back here with the

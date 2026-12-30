@@ -1069,6 +1069,14 @@
     return prefix + patch;
   }
 
+  /* Display only: a release version is shown with one leading `v`, whatever the stored string
+   * starts with (`1.0.0` → `v1.0.0`, `v1.0.0` → `v1.0.0`). The stored version is unchanged and
+   * stays the identity in every request, option value and sort key. */
+  function versionLabel(version) {
+    var text = String(version === undefined || version === null ? "" : version);
+    return /^v/i.test(text) ? text : "v" + text;
+  }
+
   // A directory picker includes the selected root in every relative path.
   function releaseSelection(files, destination, clear) {
     var entries = [];
@@ -1134,6 +1142,85 @@
     return list.length === 1 && /\.(zip|tar|tgz|tar\.gz)$/i.test(list[0].name || "") ? "archive" : "files";
   }
 
+  /* A chosen ZIP's layout and manifest, read from the archive's central directory (the
+   * names and sizes only; the manifest is decompressed when it is stored or deflated).
+   * It is a preview for the upload dialog: the server's own inspection still decides.
+   * Returns null when the bytes are not a readable ZIP; `error` carries why a manifest
+   * could not be read. */
+  async function zipSummary(bytes) {
+    var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    function u16(at) { return view.getUint16(at, true); }
+    function u32(at) { return view.getUint32(at, true); }
+    // End of central directory: the last `PK\x05\x06` within the last 22 + 65535 bytes.
+    var eocd = -1;
+    for (var at = view.byteLength - 22; at >= Math.max(0, view.byteLength - 22 - 65535); at--) {
+      if (u32(at) === 0x06054b50) { eocd = at; break; }
+    }
+    if (eocd < 0) return null;
+    var count = u16(eocd + 10);
+    var offset = u32(eocd + 16);
+    var entries = [];
+    var manifest = null;
+    var pos = offset;
+    for (var i = 0; i < count && pos + 46 <= view.byteLength; i++) {
+      if (u32(pos) !== 0x02014b50) return null;
+      var method = u16(pos + 10);
+      var compressed = u32(pos + 20);
+      var size = u32(pos + 24);
+      var nameLen = u16(pos + 28);
+      var extraLen = u16(pos + 30);
+      var commentLen = u16(pos + 32);
+      var local = u32(pos + 42);
+      var name = new TextDecoder().decode(bytes.subarray(pos + 46, pos + 46 + nameLen));
+      entries.push({ path: name, size: size });
+      if (name === "manifest.json") {
+        manifest = { method: method, compressed: compressed, size: size, local: local };
+      }
+      pos += 46 + nameLen + extraLen + commentLen;
+    }
+    var summary = { entries: entries, version: null, pocketbase: null, name: null, description: null, error: null };
+    if (!manifest) { summary.error = "manifest.json is missing at the archive root."; return summary; }
+    if (manifest.size > 65536) { summary.error = "manifest.json is too large."; return summary; }
+    try {
+      var nameLen2 = view.getUint16(manifest.local + 26, true);
+      var extraLen2 = view.getUint16(manifest.local + 28, true);
+      var start = manifest.local + 30 + nameLen2 + extraLen2;
+      var data = bytes.subarray(start, start + manifest.compressed);
+      var text;
+      if (manifest.method === 0) {
+        text = new TextDecoder().decode(data);
+      } else if (manifest.method === 8 && typeof DecompressionStream === "function") {
+        var stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+        text = await new Response(stream).text();
+      } else {
+        summary.error = "manifest.json could not be read here; the server checks it on upload.";
+        return summary;
+      }
+      var parsed = JSON.parse(text);
+      summary.version = typeof parsed.version === "string" ? parsed.version : null;
+      summary.pocketbase = typeof parsed.pocketbase === "string" ? parsed.pocketbase : null;
+      summary.name = typeof parsed.name === "string" ? parsed.name : null;
+      summary.description = typeof parsed.description === "string" ? parsed.description : null;
+    } catch (err) {
+      summary.error = "manifest.json could not be read here; the server checks it on upload.";
+    }
+    return summary;
+  }
+
+  /* The folder counts of a ZIP's layout: the release folders present and any file outside
+   * them, plus the entries the server would reject anyway (a nested project folder). */
+  function zipLayout(entries) {
+    var folders = { pb_public: 0, pb_hooks: 0, pb_migrations: 0 };
+    var other = [];
+    (entries || []).forEach(function (e) {
+      if (e.path.endsWith("/")) return;
+      var top = e.path.split("/")[0];
+      if (Object.prototype.hasOwnProperty.call(folders, top) && e.path.indexOf("/") > 0) folders[top]++;
+      else if (e.path !== "manifest.json") other.push(e.path);
+    });
+    return { folders: folders, other: other };
+  }
+
   // Plain tar lets Blob reference the selected files without reading them into JS.
   function releaseTar(manifest, entries) {
     var encoder = new TextEncoder();
@@ -1193,10 +1280,13 @@
     releaseActions: releaseActions,
     releaseFolders: releaseFolders,
     nextReleaseVersion: nextReleaseVersion,
+    versionLabel: versionLabel,
     releaseSelection: releaseSelection,
     releaseTar: releaseTar,
     droppedFiles: droppedFiles,
     droppedUploadMode: droppedUploadMode,
+    zipSummary: zipSummary,
+    zipLayout: zipLayout,
     formatBytes: formatBytes,
     splitBytes: splitBytes,
     joinBytes: joinBytes,

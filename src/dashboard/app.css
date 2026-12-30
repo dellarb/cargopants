@@ -444,10 +444,18 @@ th {
 td .button + .button, td .row { gap: 0.4rem; }
 td input[type="text"], td input[type="password"] { min-width: 12rem; }
 td.hash-cell { overflow-wrap: anywhere; }
+/* The version stays on one line: a long version ellipsizes rather than wrapping
+   the column into several lines; its title carries the stored version. */
+.releases .release-version { display: inline-block; max-width: 12rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+@media (max-width: 860px) {
+  .releases .release-version { white-space: normal; overflow-wrap: anywhere; }
+}
 .releases td [title] { cursor: help; }
 .releases td:last-child .row { flex-wrap: nowrap; }
 @media (min-width: 861px) {
   .releases td { vertical-align: middle; }
+  /* A long version ellipsizes in a bounded column instead of stretching the table. */
+  .releases td.hash-cell { width: 12rem; }
   .releases .hash-cell .mono { white-space: nowrap; }
   .releases td:nth-child(n+5) { white-space: nowrap; }
   .releases .select-col { width: 1%; }
@@ -667,7 +675,10 @@ column clipped "Revoke", so that one sizes to its buttons. These were inline
 .perm-row { display: grid; grid-template-columns: minmax(4.5rem, 1fr) repeat(3, minmax(4.5rem, 6rem)); gap: 0.25rem 0.4rem; align-items: center; min-width: 0; }
 .perm-head { font-size: 0.75rem; color: var(--muted); align-items: end; line-height: 1.2; }
 /* A heading explains itself on hover; the dotted rule is what says so. */
-.perm-col { border-bottom: 1px dotted currentColor; cursor: help; justify-self: center; }
+.perm-col { border-bottom: 1px dotted currentColor; cursor: help; justify-self: center; display: grid; justify-items: center; gap: 0.05rem; text-align: center; }
+.perm-col .perm-name { white-space: nowrap; }
+/* A one-word gloss under each heading says what the column does without a hover. */
+.perm-col .perm-sub { font-weight: 400; font-size: 0.6875rem; color: var(--muted); white-space: nowrap; }
 .perm-cell { display: flex; align-items: center; justify-content: center; gap: 0.35rem; font-size: 0.8125rem; }
 .perm-cell input { margin: 0; width: 1rem; height: 1rem; flex: none; }
 .perm-cell .perm-text { display: none; }
@@ -1269,8 +1280,11 @@ pre.agent-instructions {
   }
   .app-section > .tabs.subtabs { margin-top: 0; }
 }
-/* Without an allowance the bar shows the split, not fullness: segments sit apart. */
-.meter.split .meter-track { fill: transparent; }
+/* No-allowance storage: a labelled bar per kind, sized against the largest. */
+.composition { display: grid; gap: 0.3rem; margin-top: 0.35rem; }
+.composition-row { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr) auto; gap: 0.5rem; align-items: center; font-size: 0.8125rem; }
+.composition-label { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--muted); }
+.composition-size { color: var(--ink); font-weight: 600; }
 
 .hostnames-table td { vertical-align: middle; padding-block: 0.55rem; }
 .hostnames-url { margin: -0.5rem 0 0.75rem; }
@@ -1473,6 +1487,19 @@ details.disclosure[open] > summary { margin-bottom: 0.75rem; }
 .release-preview { margin-block: 0.75rem; overflow-wrap: anywhere; }
 .release-preview .row { justify-content: space-between; }
 .release-preview details { max-height: 12rem; overflow: auto; }
+/* The upload dialog keeps its action row visible on a laptop screen: the dialog scrolls,
+   the Upload/Cancel row stays pinned to its bottom edge. */
+.modal-upload .modal-actions {
+  position: sticky; bottom: -1.5rem; margin: 0.75rem -1.5rem -1.5rem; padding: 0.75rem 1.5rem 1.5rem;
+  background: var(--panel); border-top: 1px solid var(--line); z-index: 1;
+}
+@media (max-width: 720px) {
+  .modal-upload .modal-actions { bottom: calc(-1.25rem - env(safe-area-inset-bottom)); margin: 0.75rem -1.25rem calc(-1.25rem - env(safe-area-inset-bottom)); padding: 0.75rem 1.25rem calc(1.25rem + env(safe-area-inset-bottom)); }
+}
+.archive-preview .archive-facts { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; align-items: baseline; }
+.archive-preview .archive-folders { display: flex; flex-wrap: wrap; gap: 0.25rem 0.9rem; }
+.archive-preview .archive-files { margin-top: 0.4rem; }
+.archive-preview .archive-files summary { cursor: pointer; font-size: 0.8125rem; color: var(--muted); }
 
 /* --- Drag and drop upload veil --- */
 .drop-veil {

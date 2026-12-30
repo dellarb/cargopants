@@ -22,7 +22,7 @@ when an entire decision retires. Resolve conflicting rules in the affected recor
   [D43](#d43--the-client-address-stock-pocketbase-is-given-i12), [D132](#d132--compose-trusts-the-proxy-on-its-own-host-amends-d28)
 
 - [Keys, permissions and sessions](#keys-permissions-and-sessions)
-  [D139](#d139--a-first-run-with-nothing-to-configure-amends-d3-d45-d128), [D150](#d150--the-dashboard-flags-an-unset-management-hostname-extends-d139), [D151](#d151--base_domain-names-everything-extends-d51-d139-d150), [D152](#d152--temporary-lan-addresses-with-nothing-configured-extends-d51-d139-d151), [D154](#d154--temporary-public-app-previews), [D156](#d156--a-public-previews-start-and-stop-are-in-the-host-log), [D157](#d157--the-cli-allows-plain-http-to-a-trusted-private-lan-address), [D3](#d3--first-key-and-the-lockout-rule), [D45](#d45--a-configured-management-key-applied-on-every-start), [D122](#d122--migrating-the-first-key-and-compose-setup)
+  [D139](#d139--a-first-run-with-nothing-to-configure-amends-d3-d45-d128), [D150](#d150--the-dashboard-flags-an-unset-management-hostname-extends-d139), [D151](#d151--base_domain-names-everything-extends-d51-d139-d150), [D152](#d152--temporary-lan-addresses-with-nothing-configured-extends-d51-d139-d151), [D154](#d154--temporary-public-app-previews), [D156](#d156--a-public-previews-start-and-stop-are-in-the-host-log), [D157](#d157--the-cli-allows-plain-http-to-a-trusted-private-lan-address), [D158](#d158--the-activation-result-names-an-app-address-that-works-extends-d129-d152), [D3](#d3--first-key-and-the-lockout-rule), [D45](#d45--a-configured-management-key-applied-on-every-start), [D122](#d122--migrating-the-first-key-and-compose-setup)
   [D128](#d128--plain-http-cookie-default-a-hardened-compose-sets-cookie_securetrue), [D10](#d10--dashboard-sessions-csrf-and-tls), [D4](#d4--keys-format-storage-expiry-and-management-authority), [D5](#d5--scope-enforcement)
   [D127](#d127--trusted-app-keys), [D60](#d60--one-credential-for-an-explicit-set-of-apps), [D61](#d61--discovery-reports-a-single-app-keys-effective-permissions), [D64](#d64--app-set-keys-may-be-issued-app-management-duties)
   [D85](#d85--upload-and-deploy-are-independent), [D65](#d65--one-keys-token-can-be-rotated-in-place-and-a-revoke-can-rotate), [D67](#d67--a-live-keys-settings-can-be-edited-in-place-without-a-new-token), [D63](#d63--a-dead-key-row-can-be-deleted-and-the-dashboard-keeps-stubs-out-of-the-way)
@@ -663,6 +663,21 @@ A loopback origin is contacted directly without a proxy; a LAN literal is contac
 too, so a configured HTTP proxy cannot see the key. TLS validation is unchanged and HTTP
 remains refused for every other origin. The README LAN quick start works with this; the docs
 keep HTTPS as the recommendation for real use.
+
+### D158 — The activation result names an app address that works (extends D129, D152)
+
+`PUT /apps/{id}/active` and the `unchanged` result carry a `url` a caller can open. In
+automatic LAN mode (D152, with a `lan_base` stored), an app whose primary name is
+`<label>.localhost` answers at `http://<label>.<lan_base>:<port>` (the published port of
+the management listener, plain HTTP): that is the URL the result now carries, the same one
+the dashboard links to. Configured installs keep `https://<primary hostname>` (D72), and a
+custom or non-`.localhost` primary is never rewritten. D72's worker variable
+`PUBLIC_URL_PRIMARY` is unchanged: it stays `https://<primary hostname>`.
+The CLI prints the returned `url` as given, except that when the server answered with a
+`<label>.localhost` URL and the linked server is a private LAN IPv4 address, it derives
+the same `http://<label>.<a-b-c-d>.sslip.io:<linked port>` address the dashboard would
+show (D152); a loopback link and any configured domain or HTTPS URL are untouched. The
+key still travels only to the linked origin, never to the printed app address.
 
 ### D3 — First key and the lockout rule
 

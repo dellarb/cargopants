@@ -62,7 +62,9 @@ class Gateway(BaseHTTPRequestHandler):
     def do_PUT(self):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.calls.append((self.path, payload))
-        self.respond({"active_version": payload["version"], "outcome": "activated"})
+        # Most tests act as a configured server: the D72 public URL, unchanged by the CLI.
+        url = "https://notes.test" if self.server.configured else "http://notes.localhost:8080"
+        self.respond({"active_version": payload["version"], "outcome": "activated", "url": url})
 
 
 def config_links(env):
@@ -86,6 +88,7 @@ class Workflow(unittest.TestCase):
         self.root.mkdir()
         self.server = HTTPServer(("127.0.0.1", 0), Gateway)
         self.server.calls = []
+        self.server.configured = True
         self.server.grants = {"deploy": True, "upload_releases": True}
         self.server.other = {"data_access": True}
         thread = threading.Thread(target=self.server.serve_forever, args=(0.02,))
@@ -230,6 +233,38 @@ class Workflow(unittest.TestCase):
                 else:
                     self.assertTrue(rc is None or b"HTTPS server origin" not in out, (out, err))
                     self.assertIn(b"unencrypted", err.lower())
+
+    def test_a_lan_link_prints_the_usable_app_url(self):
+        # D158: a gateway in automatic LAN mode answers with a `.localhost` URL; the CLI linked
+        # to a private LAN address prints the LAN address the dashboard links to instead, with
+        # the same scheme and published port, and never the key.
+        lan = os.environ.get("CARGOPANTS_TEST_LAN_IP") or next(
+            (ip for ip in subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split()
+             if ip.startswith(("10.", "192.168.", "172."))), None)
+        if not lan:
+            self.skipTest("no private LAN address to bind a test server on")
+        server = HTTPServer((lan, 0), Gateway)
+        server.calls = []
+        server.configured = False
+        server.grants = {"deploy": True, "upload_releases": True}
+        server.other = {"data_access": True}
+        thread = threading.Thread(target=server.serve_forever, args=(0.02,))
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        env = dict(self.env, CARGOPANTS_URL=f"http://{lan}:{server.server_port}")
+        p = subprocess.run([BIN, "deploy", "old", "--json"], cwd=self.root, env=env,
+                           capture_output=True, timeout=10)
+        self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
+        self.assertNotIn(b"test-secret", p.stdout + p.stderr)
+        result = json.loads(p.stdout)
+        self.assertEqual(result["url"], f"http://notes.{lan.replace('.', '-')}.sslip.io:{server.server_port}")
+        # The plain output prints that URL on its own line after the summary.
+        p = subprocess.run([BIN, "deploy", "old"], cwd=self.root, env=env,
+                           capture_output=True, timeout=10)
+        self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
+        self.assertEqual(p.stdout.decode().splitlines()[-1], result["url"])
 
     def test_a_redirect_does_not_resend_the_key(self):
         # D157: the client refuses to follow a redirect, so the key never reaches another origin.

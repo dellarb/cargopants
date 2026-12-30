@@ -153,6 +153,32 @@ async fn a_signed_in_lan_visit_names_apps_under_the_address_and_nothing_else_doe
     let session: &[(&str, &str)] = &[("cookie", &cookie)];
     let (s, _, b) = call(&router, "GET", IP, settings, session, json!({})).await;
     assert_eq!((s, &b["lan_base"]), (200, &json!(LAN)), "{b}");
+    // D158: the activation/preview URL names the LAN address the dashboard links to, on the
+    // published port and over plain HTTP, for a `.localhost` primary. D72's worker URL
+    // (`https://<primary>`) is untouched by this: `primary_public_url` still gives it.
+    let primary = platform_gateway::db::HostnameRow {
+        hostname: "alpha.localhost".into(),
+        kind: "generated".into(),
+        primary: true,
+    };
+    assert_eq!(
+        p.app_url(std::slice::from_ref(&primary)),
+        format!("http://alpha.{LAN}:{}", p.cfg.listen.port())
+    );
+    assert_eq!(
+        platform_gateway::lifecycle::primary_public_url(std::slice::from_ref(&primary)),
+        "https://alpha.localhost"
+    );
+    // A configured name (or a custom host) is never rewritten to a LAN address.
+    let custom = platform_gateway::db::HostnameRow {
+        hostname: "notes.example.test".into(),
+        kind: "custom".into(),
+        primary: true,
+    };
+    assert_eq!(
+        p.app_url(std::slice::from_ref(&custom)),
+        "https://notes.example.test"
+    );
     assert_eq!(b["base_domain"], Value::Null, "not stored as a base domain");
     assert_eq!(app(router.clone(), alias.clone()).await.1, "app_undeployed");
     assert_eq!(
@@ -227,6 +253,17 @@ async fn configured_installs_never_answer_at_a_lan_address() {
         for host in [IP, "127.0.0.1", "localhost"] {
             assert_eq!(status(&router, host).await.1, "unknown_host", "{extra:?}");
         }
+        // D158: a configured install keeps the https primary URL.
+        let primary = platform_gateway::db::HostnameRow {
+            hostname: "alpha.localhost".into(),
+            kind: "generated".into(),
+            primary: true,
+        };
+        assert_eq!(
+            p.app_url(std::slice::from_ref(&primary)),
+            "https://alpha.localhost",
+            "{extra:?}"
+        );
         drop((p, router));
     }
 }

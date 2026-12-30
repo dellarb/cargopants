@@ -7175,7 +7175,7 @@
               "string",
               "null"
             ],
-            "description": "D129: the app's primary public URL (`https://<primary hostname>`). `null` when the app is disabled, so nothing answers there, or has no valid primary hostname. The platform does not check DNS or the certificate: request it to confirm."
+            "description": "D129/D158: where the app answers. In automatic LAN mode (D152) with a `<label>.localhost` primary: `http://<label>.<lan_base>:<port>` (plain HTTP on the published port), the address the dashboard links to. Otherwise the app's primary public URL (`https://<primary hostname>`, D72), which is also what `PUBLIC_URL_PRIMARY` tells the worker. `null` when the app is disabled, so nothing answers there, or has no valid primary hostname. The platform does not check DNS or the certificate: request it to confirm."
           },
           "record": {
             "$ref": "#/components/schemas/ActivationRecord"

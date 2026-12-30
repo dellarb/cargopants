@@ -811,3 +811,80 @@ test("an app ID typed or pasted with invalid characters is filtered, not refused
   assert.match(api.appIdProblem("ab"), /at least 3 characters/);
   assert.match(api.appIdProblem(""), /3–32 lowercase letters/);
 });
+
+test("D158: a version is shown with one leading v; the stored version is unchanged", () => {
+  assert.equal(api.versionLabel("1.0.0"), "v1.0.0");
+  assert.equal(api.versionLabel("v1.0.0"), "v1.0.0");
+  assert.equal(api.versionLabel("V2.0.0"), "V2.0.0");
+  assert.equal(api.versionLabel("2026-01-01-abc"), "v2026-01-01-abc");
+  assert.equal(api.versionLabel("v"), "v");
+  assert.equal(api.versionLabel(""), "v");
+});
+
+/* A tiny stored/deflated ZIP builder: the central directory is what zipSummary reads. */
+function makeZip(entries) {
+  const zlib = require("node:zlib");
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const [name, content, method] of entries) {
+    const data = Buffer.from(content);
+    const body = method === 8 ? zlib.deflateRawSync(data) : data;
+    const local = Buffer.alloc(30 + name.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(method || 0, 8);
+    local.writeUInt32LE(body.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    local.write(name, 30, "utf8");
+    locals.push(local, body);
+    const central = Buffer.alloc(46 + name.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(method || 0, 10);
+    central.writeUInt32LE(body.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(offset, 42);
+    central.write(name, 46, "utf8");
+    centrals.push(central);
+    offset += local.length + body.length;
+  }
+  const directory = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return new Uint8Array(Buffer.concat([...locals, directory, end]));
+}
+
+test("D158: a chosen ZIP shows its manifest version and layout", async () => {
+  const manifest = JSON.stringify({ version: "2.3.0", pocketbase: "0.43.3", name: "Notes", description: "Small app" });
+  const zip = makeZip([
+    ["manifest.json", manifest, 8],
+    ["pb_public/index.html", "<h1>hi</h1>", 8],
+    ["pb_public/img/logo.png", "x", 0],
+    ["pb_hooks/hello.pb.js", "//", 8],
+    ["pb_data/secret.db", "no", 8],
+    ["README.txt", "hi", 8],
+  ]);
+  const info = await api.zipSummary(zip);
+  assert.equal(info.version, "2.3.0");
+  assert.equal(info.pocketbase, "0.43.3");
+  assert.equal(info.name, "Notes");
+  const layout = api.zipLayout(info.entries);
+  assert.deepEqual(layout.folders, { pb_public: 2, pb_hooks: 1, pb_migrations: 0 });
+  assert.deepEqual(layout.other.sort(), ["README.txt", "pb_data/secret.db"]);
+  // A stored manifest reads the same.
+  const stored = await api.zipSummary(makeZip([["manifest.json", JSON.stringify({ version: "v9", pocketbase: "0.43.3" }), 0]]));
+  assert.equal(stored.version, "v9");
+  // Not a ZIP, or one without a root manifest: reported, never thrown.
+  assert.equal(await api.zipSummary(new Uint8Array([1, 2, 3])), null);
+  const missing = await api.zipSummary(makeZip([["pb_public/index.html", "x", 0]]));
+  assert.equal(missing.version, null);
+  assert.match(missing.error, /manifest\.json is missing/);
+});

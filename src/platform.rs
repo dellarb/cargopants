@@ -878,6 +878,31 @@ impl Platform {
         })
     }
 
+    /// D158: where a caller can open the app now. D72's `primary_public_url` (https plus the
+    /// primary name) stays what a worker is told; in automatic LAN mode the dashboard reaches
+    /// `<label>.localhost` names under the LAN base (D152) over plain HTTP on the published
+    /// port, so a preview link says that instead of a `.localhost` name that only works on the
+    /// server itself. `None` (no valid primary) stays empty.
+    pub fn app_url(&self, hostnames: &[db::HostnameRow]) -> String {
+        let public = crate::lifecycle::primary_public_url(hostnames);
+        let policy = self.unknown_hosts.read().expect("unknown hosts");
+        let Some(base) = policy.lan_base.as_deref().filter(|_| policy.automatic) else {
+            return public;
+        };
+        let primary = hostnames
+            .iter()
+            .find(|h| h.primary)
+            .map(|h| h.hostname.as_str());
+        let Some(label) = primary.and_then(|n| n.strip_suffix(".localhost")) else {
+            return public;
+        };
+        if label.is_empty() || label.contains('.') {
+            return public;
+        }
+        let port = self.cfg.management_listen.unwrap_or(self.cfg.listen).port();
+        format!("http://{label}.{base}:{port}")
+    }
+
     /// App JSON from the DB, or `None` if the app does not exist.
     pub async fn load_app_json(&self, id: &str) -> Result<Option<Value>, ApiError> {
         let id = id.to_string();

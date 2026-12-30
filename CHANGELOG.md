@@ -14,6 +14,21 @@ release tag.
 
 ## v0.1.0-beta.4
 
+- **A deploy prints an address that opens.** On the LAN quick start the CLI printed the app's
+  internal `.localhost` name; it now prints the temporary LAN address the dashboard links to,
+  with its scheme and port. Configured domains keep their `https://` address (D158).
+- **Release versions show as `v1.2.3`.** A version stored with its own `v` is no longer shown as
+  `vv1.2.3`, and a long version stays on one line; the stored version is unchanged.
+- **The upload dialog keeps Upload in view and shows what a ZIP contains.** Choosing a ZIP shows
+  its version, PocketBase version and folders instead of hiding them, and the dialog's buttons
+  stay on screen at laptop size and on a phone.
+- **Plainer sign-in and first-run text.** The sign-in note and the trial banner say where the key
+  is and what a trial can do, keeping the `BASE_DOMAIN`, HTTPS and Compose hints.
+- **The key dialog explains its columns.** Each permission column has a short gloss, and the
+  key wizard's new-app button says it makes an app.
+- **Storage without an allowance reads as composition.** The Resources storage bar is labelled
+  "Storage used" and its note says there is no limit, instead of looking like a nearly full disk.
+
 - **ZIP uploads show the required layout.** The upload dialog includes a short packaging guide
   and a sample ZIP you can download from the server.
 

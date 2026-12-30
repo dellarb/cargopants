@@ -224,7 +224,8 @@ async function main() {
     assert.equal(info.caller, undefined, "anonymous discovery carries no caller");
     // D139: the page asks for the key and says where a first one is. Nothing else.
     const note = page.locator(".login-note");
-    assert.match(await note.innerText(), /Use the management key from your Compose file or \.env, or check the Docker Compose logs if no key was configured\./);
+    assert.match(await note.innerText(), /Your management key is in the Compose file or \.env you started/);
+    assert.match(await note.innerText(), /docker compose logs/);
     assert.equal(await page.locator(".agent-entry a").count(), 0, "no links on the sign-in page");
     await page.screenshot({ path: path.join(evidenceDir, "login.png") });
   });
@@ -547,7 +548,14 @@ async function main() {
     const droppedDialog = page.getByRole("dialog");
     await droppedDialog.waitFor();
     assert.equal(await page.locator(".drop-veil").count(), 0, "the veil clears on drop");
-    assert.match(await droppedDialog.innerText(), /manifest.json at the root/);
+    // D158: a chosen archive keeps its version and layout on screen instead of the ZIP hint.
+    const archiveSummary = droppedDialog.locator(".archive-preview");
+    await archiveSummary.locator(".archive-facts").waitFor();
+    assert.match(await archiveSummary.innerText(), /Version 1\.0\.0/);
+    assert.match(await archiveSummary.innerText(), /PocketBase 0\.43\.3/);
+    assert.match(await archiveSummary.innerText(), /pb_public\/ · 2/);
+    assert.equal(await droppedDialog.innerText().then((t) => /manifest\.json at the root/.test(t)), false,
+      "the packaging hint steps aside for the archive summary");
     const guide = droppedDialog.getByRole("link", { name: "Archive packaging guide" });
     const [guidePage] = await Promise.all([context.waitForEvent("page"), guide.click()]);
     assert.match(await guidePage.locator("body").innerText(), /pb_public\/index.html/);
@@ -1184,13 +1192,13 @@ async function main() {
     assert.equal(await dialog.getByLabel("Scope").count(), 0, "no type selector: the App keys button presets a scoped key");
     // The New app button replaces the whole dialog, and its own Back returns without creating
     // (named distinctly from the wizard's Back, which goes to step 1).
-    await dialog.getByRole("button", { name: "New app", exact: true }).click();
+    await dialog.getByRole("button", { name: "Make new app", exact: true }).click();
     await dialog.getByRole("heading", { name: "New app", exact: true }).waitFor();
     assert.equal(await dialog.getByText("Which existing apps").isVisible().catch(() => false), false, "the pane replaces the wizard window");
     await dialog.getByRole("button", { name: "Back to apps", exact: true }).click();
     await page.waitForTimeout(500);
     await dialog.getByText(/Which existing apps/).waitFor();
-    await dialog.getByRole("button", { name: "New app", exact: true }).click();
+    await dialog.getByRole("button", { name: "Make new app", exact: true }).click();
     await dialog.getByLabel("New app ID").fill("popupnotes");
     await dialog.getByRole("button", { name: "Create app", exact: true }).click();
     // Back on the grid, the new app is listed with the deploy bundle already ticked.
@@ -1768,7 +1776,7 @@ async function main() {
     await dialog.getByLabel("Maximum number of apps", { exact: true }).fill("2");
     // New app replaces the wizard window, and the created app stays if the wizard
     // is cancelled.
-    await dialog.getByRole("button", { name: "New app", exact: true }).click();
+    await dialog.getByRole("button", { name: "Make new app", exact: true }).click();
     await dialog.getByText(/It stays even if you cancel this wizard/).waitFor();
     await dialog.getByLabel("New app ID").fill("wizardapp");
     await dialog.getByRole("button", { name: "Create app", exact: true }).click();
@@ -1915,8 +1923,10 @@ async function main() {
     // Every heading explains itself on hover; there is no paragraph of prose beneath the grid.
     await dialog.getByLabel(/^Data access on wizardapp/).waitFor();
     const heads = dialog.locator(".perm-head .perm-col");
-    assert.deepEqual(await heads.allInnerTexts(), ["Upload code", "Deploy & manage", "Data access"],
+    assert.deepEqual(await dialog.locator(".perm-head .perm-name").allInnerTexts(), ["Upload code", "Deploy & manage", "Data access"],
       "three grants");
+    assert.deepEqual(await dialog.locator(".perm-head .perm-sub").allInnerTexts(), ["upload only", "make live, settings", "app records"],
+      "each column carries a short gloss");
     const tips = await heads.evaluateAll(nodes => nodes.map(n => n.getAttribute("title")));
     for (const tip of tips) assert.ok(tip && tip.length > 10, "every heading carries a tooltip: " + tips.join(" | "));
     assert.match(tips[2], /Bypasses app rules/);

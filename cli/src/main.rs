@@ -126,8 +126,9 @@ fn run(args: Args) -> Result<Value> {
         result["active_version"] == version,
         "could not confirm activation of {version}"
     );
+    let url = result["url"].as_str().map(|u| api.display_url(u));
     Ok(
-        json!({"action":"deployed","app":app,"version":version,"url":result["url"],"outcome":result["outcome"]}),
+        json!({"action":"deployed","app":app,"version":version,"url":url,"outcome":result["outcome"]}),
     )
 }
 

@@ -773,8 +773,8 @@ impl Platform {
             .and_then(Mode::parse)
             .unwrap_or(Mode::OnDemand);
         let same = app.active_version.as_deref() == Some(version);
-        // D129: where the app answers, so a deploy can be checked. A disabled app has no such place.
-        let url = match crate::lifecycle::primary_public_url(&app.hostnames) {
+        // D129/D158: where the app answers, so a deploy can be checked. A disabled app has no such place.
+        let url = match self.app_url(&app.hostnames) {
             url if mode != Mode::Disabled && !url.is_empty() => Value::String(url),
             _ => Value::Null,
         };
