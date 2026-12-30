@@ -12,7 +12,10 @@ assets (six binaries, `install.sh`, `install.ps1`, licences and `SHA256SUMS`). A
 match the versions in `Cargo.toml` and `cli/Cargo.toml`. The installers download from their own
 release tag.
 
-## Unreleased
+## v0.1.0-beta.4
+
+- **ZIP uploads show the required layout.** The upload dialog includes a short packaging guide
+  and a sample ZIP you can download from the server.
 
 - **Public previews run apart from the app.** The Cloudflare connector used the shared app's own
   system user, outside that app's sandbox. It now has a user of its own, so on a host without

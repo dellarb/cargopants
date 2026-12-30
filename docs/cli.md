@@ -5,20 +5,20 @@ Install the command-line client. It is one prebuilt binary for x64 and ARM64.
 Linux and macOS:
 
 ```sh
-curl -fsSL https://github.com/dellarb/cargopants/releases/download/v0.1.0-beta.3/install.sh | sh
+curl -fsSL https://github.com/dellarb/cargopants/releases/download/v0.1.0-beta.4/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://github.com/dellarb/cargopants/releases/download/v0.1.0-beta.3/install.ps1 | iex
+irm https://github.com/dellarb/cargopants/releases/download/v0.1.0-beta.4/install.ps1 | iex
 ```
 
 Then run `cargopants deploy` from your project, as below.
 
 The installer checks the download against the SHA-256 pinned for that release. It downloads the
 CLI from the release named in the URL; each release's installers point at their own tag, so
-replace `v0.1.0-beta.3` with another release tag to install that version. GitHub's
+replace `v0.1.0-beta.4` with another release tag to install that version. GitHub's
 `releases/latest` URL never names a beta or release candidate. It installs for your user, in
 `~/.local/bin` or
 `%LOCALAPPDATA%\Programs\cargopants`. Set `CARGOPANTS_INSTALL_DIR` to change that.
@@ -28,12 +28,12 @@ To install from the newest non-prerelease release, or an older one, name its tag
 download it with the [GitHub CLI](https://cli.github.com) and install from that copy:
 
 ```sh
-gh release download v0.1.0-beta.3 -R dellarb/cargopants -p install.sh -p 'cargopants-*' -D cargopants-cli &&
+gh release download v0.1.0-beta.4 -R dellarb/cargopants -p install.sh -p 'cargopants-*' -D cargopants-cli &&
 CARGOPANTS_BASE_URL="file://$PWD/cargopants-cli" sh cargopants-cli/install.sh
 ```
 
 ```powershell
-gh release download v0.1.0-beta.3 -R dellarb/cargopants -p install.ps1 -p 'cargopants-*' -D cargopants-cli
+gh release download v0.1.0-beta.4 -R dellarb/cargopants -p install.ps1 -p 'cargopants-*' -D cargopants-cli
 $env:CARGOPANTS_BASE_URL = ([uri]"$PWD\cargopants-cli").AbsoluteUri
 Get-Content -Raw cargopants-cli\install.ps1 | iex
 ```

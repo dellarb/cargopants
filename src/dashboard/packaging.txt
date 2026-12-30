@@ -1,0 +1,18 @@
+Package a PocketBase release
+
+Zip the contents of your project folder. Open the ZIP and check that
+manifest.json is at the top level, with no enclosing project folder.
+
+Example ZIP
+  manifest.json
+  pb_public/index.html
+  pb_hooks/hello.pb.js
+  pb_migrations/1_create_posts.js
+
+Include only the folders you use. Leave out pb_data and secrets.
+
+Example manifest.json
+  {"version": "1.0.0", "pocketbase": "0.43.3"}
+
+Use your app's PocketBase version and a new release version for each update.
+To skip writing the manifest, drop the project folder into the upload dialog.

@@ -165,6 +165,15 @@ pub fn attach(router: Router) -> Router {
             }),
         )
         .route(
+            "/assets/packaging.txt",
+            get(|| async {
+                asset(
+                    "text/plain; charset=utf-8",
+                    include_str!("dashboard/packaging.txt"),
+                )
+            }),
+        )
+        .route(
             DASHBOARD_SAMPLE_PATH,
             get(|| async {
                 let mut r = asset_bytes(

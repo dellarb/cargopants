@@ -3641,8 +3641,11 @@
         field("Release version", version, "PocketBase " + app.pocketbase + " · Deploy separately after upload."));
       // The first release has nothing to replace, so uploading it is enough to go live.
       var deployNow = checkbox("Deploy it straight away", !active);
-      var archive = el("div", null, "Release archive (max 64 MiB) ",
-        el("a", { href: "/SKILL.md" }, "Archive packaging guide"));
+      var archive = el("div", { class: "hint" },
+        "ZIP (max 64 MiB): put manifest.json at the root alongside any pb_public/, pb_hooks/ and pb_migrations/ folders.",
+        el("div", { class: "row" },
+          el("a", { href: "/assets/packaging.txt", target: "_blank", rel: "noopener" }, "Archive packaging guide"),
+          el("a", { href: "/assets/sample-app.zip", download: true }, "Download the sample ZIP")));
       function choose(incoming, fromDrop) {
         chosen = incoming;
         mode = api.droppedUploadMode(chosen);
@@ -3662,8 +3665,8 @@
           clears.filter(function (box) { return selectedBase() && box.checked && !box.disabled; }).map(function (box) { return box.value; }));
       }
       function review() {
-        archive.hidden = mode !== "archive";
-        builder.hidden = !archive.hidden;
+        archive.hidden = chosen.length > 0 && mode !== "archive";
+        builder.hidden = mode === "archive";
         filesField.hidden = mode !== "files";
         folderField.hidden = mode !== "folder";
         clearOptions.hidden = !selectedBase();
@@ -3697,7 +3700,7 @@
         saveLabel: "Upload",
         busyLabel: "Uploading…",
         nodes: [
-          uploadZone, builder, archive,
+          uploadZone, archive, builder,
           deployNow.label,
           dialogAlert,
           notesField,

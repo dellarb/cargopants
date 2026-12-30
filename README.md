@@ -60,13 +60,13 @@ wildcard DNS, which some routers block ([details](docs/addresses.md#try-it-on-yo
 Linux and macOS:
 
 ```sh
-curl -fsSL https://github.com/dellarb/cargopants/releases/download/v0.1.0-beta.3/install.sh | sh
+curl -fsSL https://github.com/dellarb/cargopants/releases/download/v0.1.0-beta.4/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://github.com/dellarb/cargopants/releases/download/v0.1.0-beta.3/install.ps1 | iex
+irm https://github.com/dellarb/cargopants/releases/download/v0.1.0-beta.4/install.ps1 | iex
 ```
 
 In your PocketBase project, run

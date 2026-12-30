@@ -547,7 +547,17 @@ async function main() {
     const droppedDialog = page.getByRole("dialog");
     await droppedDialog.waitFor();
     assert.equal(await page.locator(".drop-veil").count(), 0, "the veil clears on drop");
-    await droppedDialog.getByText("Archive packaging guide").waitFor();
+    assert.match(await droppedDialog.innerText(), /manifest.json at the root/);
+    const guide = droppedDialog.getByRole("link", { name: "Archive packaging guide" });
+    const [guidePage] = await Promise.all([context.waitForEvent("page"), guide.click()]);
+    assert.match(await guidePage.locator("body").innerText(), /pb_public\/index.html/);
+    await guidePage.close();
+    const [sample] = await Promise.all([
+      page.waitForEvent("download"),
+      droppedDialog.getByRole("link", { name: "Download the sample ZIP" }).click(),
+    ]);
+    assert.equal(sample.suggestedFilename(), "sample-app.zip");
+    assert.equal(await sample.failure(), null);
     assert.match(await droppedDialog.locator(".drop-note").innerText(), /Dropped: dropped\.zip/);
     await droppedDialog.getByRole("button", { name: "Cancel" }).click();
     await droppedDialog.waitFor({ state: "detached" });
