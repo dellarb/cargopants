@@ -821,6 +821,16 @@ async fn csrf_protection_covers_every_write_operation_in_the_contract() {
             assert!(!path.contains('{'), "unfilled parameter in {template}");
             let m = method.to_uppercase();
             let body = || Some(json!({}));
+            // D159: the claim ignores cookies, so a session alone redeems nothing.
+            if template == "/api/v1/keys/claim" {
+                let (s, _, b) = req(&h.shared, MGMT, &m, &path, &sess.headers(true), None).await;
+                assert_eq!(
+                    (s, code(&b)),
+                    (StatusCode::UNAUTHORIZED, "invalid_claim"),
+                    "{b}"
+                );
+                continue;
+            }
             let (s, _, b) = req(&h.shared, MGMT, &m, &path, &sess.headers(false), body()).await;
             assert_eq!(
                 (s, code(&b)),

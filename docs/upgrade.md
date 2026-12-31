@@ -52,7 +52,7 @@ apps, changes nothing and doesn't start. Move those apps to a
 - **`BOOTSTRAP_KEY`** is now `MANAGEMENT_KEY`. Rename it and keep the value.
 - **Disabled apps** that an earlier failed deploy switched off stay off until you enable them.
 
-The first start updates the database. The current database schema is 29.
+The first start updates the database. The current database schema is 30.
 
 ## Upgrade an app's PocketBase
 

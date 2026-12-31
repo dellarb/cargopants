@@ -13,7 +13,15 @@ back it up.
 ## Make a key for an agent
 
 The quick way: choose **New app → Hand it to an agent** for one app, or **Connect an agent** for an agent
-that may create its own. You get a key and a prompt to paste.
+that may create its own. You get a key, shown once, and a prompt to paste.
+
+The prompt holds a one-time claim code, not your key. The agent exchanges it for a second key
+and saves that to `~/.config/agent-keys/` without printing it. The code works once, for 15
+minutes. Both keys are the same entry under **Keys**, so disabling, revoking or rotating it
+affects both. **Rotate** to get a new code.
+
+The dashboard writes a prompt only over HTTPS, on the same machine or on a private LAN
+address. Over plain HTTP on a LAN, the code and key cross the network unencrypted.
 
 To choose exactly what it can do, open **Keys** and choose **New key** under **App keys**:
 
@@ -45,7 +53,7 @@ On the **Keys** page:
 | Button | What it does |
 | --- | --- |
 | **Edit** | Changes what the key can do. The key itself stays the same |
-| **Rotate** | Swaps the key for a new one with the same permissions. The old one stops working at once |
+| **Rotate** | Swaps the key for a new one with the same permissions, plus a new claim code for an app key. The old keys and code stop working at once |
 | **Enabled** | Switches a key off for now |
 | **Revoke** | Ends the key for good. Any PocketBase accounts it created stay |
 

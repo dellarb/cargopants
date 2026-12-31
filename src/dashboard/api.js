@@ -934,27 +934,48 @@
     return { ok: true, scope: scope };
   }
 
-  /* First-run agent instructions, built from the dashboard's own origin, the key's scope
-     and (when it is in hand, at creation) its token, quoted into the prompt so one paste
-     is enough. A host key has no first-run path (the served guide keeps host-admin
-     examples in its appendix). */
-  function agentInstructions(origin, scope, key) {
+  /* D159: the CLI's rule (D157) for where a key may travel: HTTPS anywhere; plain HTTP
+     only to this machine ("local") or a literal private LAN address ("lan"). */
+  function keyTransport(origin) {
+    var url;
+    try { url = new URL(origin); } catch (err) { return null; }
+    var host = url.hostname;
+    var local = host === "localhost" || /\.localhost$/.test(host) || /^127(\.\d+){3}$/.test(host) || host === "[::1]";
+    var lan = /^(10(\.\d+){3}|192\.168(\.\d+){2}|172\.(1[6-9]|2\d|3[01])(\.\d+){2})$/.test(host) || /^\[f[cd][0-9a-f]{2}:/.test(host);
+    if (url.protocol === "https:") return local ? "local" : lan ? "lan-tls" : "public";
+    if (url.protocol === "http:") return local ? "local" : lan ? "lan" : null;
+    return null;
+  }
+
+  /* D159: the agent prompt, built from the dashboard's own origin, the key's scope and the
+     create or rotate response. It carries the one-time claim code, never the key. Empty when
+     there is no claim or the origin may not carry a key. */
+  function agentInstructions(origin, scope, issued) {
     var base = String(origin === undefined || origin === null ? "" : origin).replace(/\/+$/, "");
+    var transport = keyTransport(base);
+    var claim = issued && issued.claim;
+    if (!claim || !transport) return "";
     scope = scope || {};
-    var where = base || "<management URL>";
     var creating = !!(scope.type === "apps" && scope.app_management && scope.app_management.create_apps);
     var ids = (scope.apps || []).map(function (entry) { return entry && entry.app; }).filter(Boolean);
-    var set = scope.type === "host" ? "every app (host key)"
-      : creating ? (ids.length ? "existing apps " + ids.join(", ") + ", plus apps it creates" : "any app it creates")
-      : scope.type === "apps" ? (ids.length ? ids.join(", ") : "none yet")
-      : scope.app ? String(scope.app) : "unknown";
+    if (scope.type === "app" && scope.app) ids = [String(scope.app)];
+    var set = creating ? (ids.length ? "existing apps " + ids.join(", ") + ", plus apps it creates" : "any app it creates")
+      : ids.length ? ids.join(", ") : "none yet";
     var path = creating ? "Create an app, then deploy" : "Change or fix an existing app";
-    var use = key ? "Use the API key \"" + key + "\"." : "Use the API key given with this message.";
-    return [
-      (creating ? "Deploy my PocketBase app. Fetch " : "Work on my PocketBase app. Fetch ") + where + "/SKILL.md with curl, then GET " + where + "/api/v1/info."
+    var dir = "~/.config/agent-keys/" + new URL(base).host.replace(/[^A-Za-z0-9.-]/g, "_");
+    var file = dir + "/" + (!creating && ids.length === 1 ? ids[0] : issued.id) + ".key";
+    var direct = transport === "public" ? "" : " --noproxy '*'";
+    var command = "(umask 077; mkdir -p " + dir + " && curl -fsS" + direct + " -X POST -H 'Authorization: Bearer " + claim.code + "' -o " + file + " '" + base + "/api/v1/keys/claim')";
+    var lines = [
+      (creating ? "Deploy my PocketBase app. " : "Work on my PocketBase app. ")
+        + "First run this once. It saves your API key to a private file without printing it (the claim code works once, until " + claim.expires_at + "):",
+      command,
+      "Then fetch " + base + "/SKILL.md with curl and GET " + base + "/api/v1/info, using KEY=\"$(cat " + file + ")\". Never print the key or put it in a URL, log or repository. If the claim fails, stop and ask me to rotate the key."
         + (creating ? " If there's no app in this folder, build the one I ask for." : ""),
-      use + " This key's scope: " + set + ". Follow \"" + path + "\" in the guide.",
-    ].join("\n");
+      "This key's scope: " + set + ". Follow \"" + path + "\" in the guide.",
+    ];
+    if (transport === "lan") lines.push("Warning: this is plain HTTP on a private LAN, so the claim code and key travel unencrypted. Continue only on a trusted network.");
+    return lines.join("\n");
   }
 
   /* The size a formatted value was made from (formatBytes: B, KiB, MiB, …), so a column

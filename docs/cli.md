@@ -119,6 +119,14 @@ Environment settings replace the saved link for that invocation. Only an explici
 cargopants deploy --json
 ```
 
+An agent that claimed its key ([Keys](keys.md#make-a-key-for-an-agent)) passes the saved file
+through the same variable, so the key never appears in its transcript:
+
+```sh
+export CARGOPANTS_URL=https://cargopants.example.com CARGOPANTS_APP=notes
+CARGOPANTS_KEY="$(cat ~/.config/agent-keys/cargopants.example.com/notes.key)" cargopants deploy --json
+```
+
 With `--json`, the command writes a single result or runtime error to stdout. Build output goes
 to stderr. Check the exit status before using the returned `version`. A set `CI` variable,
 `--json`, or non-terminal input or stderr disables prompts. Use a trusted runner and project.

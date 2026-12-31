@@ -35,7 +35,7 @@ dashboard writes it for you when you drop a folder.
 
 ## With an agent
 
-In **New app**, choose **Hand it to an agent**. You get a prompt with a key that only opens that app.
+In **New app**, choose **Hand it to an agent**. You get a key that only opens that app, and a prompt holding a one-time code for it.
 Paste it to your agent and it does the rest.
 
 For an app you already have, or to choose exactly what the agent may do, [make a key](keys.md#make-a-key-for-an-agent).

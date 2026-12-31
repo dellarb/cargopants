@@ -5,7 +5,7 @@
 mod common;
 use axum::http::StatusCode;
 use common::*;
-use platform_gateway::{api, docs, keys::AppPermission, naming, runtime};
+use platform_gateway::{api, db, docs, keys::AppPermission, naming, runtime};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
@@ -457,6 +457,18 @@ async fn scopes_are_enforced_centrally_for_every_route() {
             }
         };
         let (s, _, b) = call(path.clone(), None).await;
+        // D159: open to anonymous callers, but only a claim code redeems anything.
+        if r.path == "/api/v1/keys/claim" {
+            for key in [None, Some(BOOTSTRAP.to_string()), Some(alpha.clone())] {
+                let (s, _, b) = call(path.clone(), key).await;
+                assert_eq!(
+                    (s, code(&b)),
+                    (StatusCode::UNAUTHORIZED, "invalid_claim"),
+                    "claim without a claim code"
+                );
+            }
+            continue;
+        }
         if anon_ok {
             assert!(
                 s != StatusCode::UNAUTHORIZED && s != StatusCode::FORBIDDEN,
@@ -1575,6 +1587,259 @@ async fn rotating_a_key_replaces_only_its_token_and_keeps_its_scope() {
     assert_eq!(s, StatusCode::OK, "{plain}");
     assert!(plain.get("token").is_none(), "{plain}");
     assert!(plain["revoked_at"].is_string());
+}
+
+/// D159: `POST /api/v1/keys/claim` as a client sends it: the code as a bearer, no body.
+async fn claim(h: &Harness, code: &str) -> (StatusCode, Value) {
+    let (s, _, b) = h
+        .api(
+            "POST",
+            "/api/v1/keys/claim",
+            "/api/v1/keys/claim",
+            Some(code),
+            None,
+        )
+        .await;
+    (s, b)
+}
+
+async fn works(h: &Harness, token: &str) -> bool {
+    raw(&h.shared, "GET", MGMT, "/api/v1/info", Some(token), None)
+        .await
+        .0
+        == StatusCode::OK
+}
+
+async fn new_key(h: &Harness, scope: Value, expires_at: Value) -> Value {
+    let (s, key) = h
+        .send(
+            "POST",
+            "/api/v1/keys",
+            "/api/v1/keys",
+            BOOTSTRAP,
+            json!({"name": "agent", "scope": scope, "expires_at": expires_at}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{key}");
+    key
+}
+
+async fn rotate(h: &Harness, id: &str) -> Value {
+    let (s, _, b) = h
+        .api(
+            "POST",
+            "/api/v1/keys/{key_id}/rotate",
+            &format!("/api/v1/keys/{id}/rotate"),
+            Some(BOOTSTRAP),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    b
+}
+
+async fn patch_key(h: &Harness, id: &str, body: Value) {
+    let (s, b) = h
+        .send(
+            "PATCH",
+            "/api/v1/keys/{key_id}",
+            &format!("/api/v1/keys/{id}"),
+            BOOTSTRAP,
+            body,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+}
+
+fn text<'a>(v: &'a Value, pointer: &str) -> &'a str {
+    v.pointer(pointer).and_then(Value::as_str).unwrap()
+}
+
+#[tokio::test]
+async fn a_claim_code_mints_one_secondary_key_for_an_app_key_only() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    h.create_app("alpha").await;
+
+    let host = new_key(&h, json!({"type": "host"}), Value::Null).await;
+    assert!(host.get("claim").is_none(), "{host}");
+    let rotated_host = rotate(&h, text(&host, "/id")).await;
+    assert!(rotated_host.get("claim").is_none(), "{rotated_host}");
+
+    let scope = json!({"type": "app", "app": "alpha"});
+    let key = new_key(&h, scope, Value::Null).await;
+    let (id, primary, code) = (
+        text(&key, "/id"),
+        text(&key, "/token"),
+        text(&key, "/claim/code"),
+    );
+    assert_ne!(primary, code);
+    // The code is not a credential for anything else.
+    assert!(!works(&h, code).await);
+    let (s, _) = claim(&h, primary).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    // Concurrent redemption: exactly one wins.
+    let (a, b, c) = tokio::join!(claim(&h, code), claim(&h, code), claim(&h, code));
+    let results = [a, b, c];
+    let won: Vec<_> = results
+        .iter()
+        .filter(|(s, _)| *s == StatusCode::OK)
+        .collect();
+    assert_eq!(won.len(), 1, "{results:?}");
+    for (s, b) in results.iter().filter(|(s, _)| *s != StatusCode::OK) {
+        assert_eq!(*s, StatusCode::UNAUTHORIZED);
+        assert_eq!(b["error"]["code"], "invalid_claim");
+    }
+    let secondary = won[0].1.as_str().unwrap().to_string();
+    assert!(secondary != primary && secondary != code);
+    assert_eq!(claim(&h, code).await.0, StatusCode::UNAUTHORIZED, "replay");
+
+    // Both credentials are the same key: same ID and scope.
+    for token in [primary, secondary.as_str()] {
+        let (s, _, info) = raw(&h.shared, "GET", MGMT, "/api/v1/info", Some(token), None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(info["caller"]["key_id"], id);
+        assert_eq!(info["caller"]["scope"]["app"], "alpha");
+        let (s, _, _) = raw(&h.shared, "GET", MGMT, "/api/v1/keys", Some(token), None).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+    }
+    // Only hashes are stored.
+    let stored: String = h.p.db.with(|c| {
+        c.query_row(
+            "SELECT token_hash || coalesce(secondary_hash,'') || coalesce(claim_hash,'') FROM keys WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert!(!stored.contains(&secondary) && !stored.contains(primary));
+
+    // Disabled and enabled again: both follow.
+    patch_key(&h, id, json!({"enabled": false})).await;
+    assert!(!works(&h, primary).await && !works(&h, &secondary).await);
+    patch_key(&h, id, json!({"enabled": true})).await;
+    assert!(works(&h, primary).await && works(&h, &secondary).await);
+
+    // Rotation ends both and the claim, and issues one new pair.
+    let rotated = rotate(&h, id).await;
+    assert!(!works(&h, primary).await && !works(&h, &secondary).await);
+    let unused = text(&rotated, "/claim/code").to_string();
+    let again = rotate(&h, id).await;
+    assert_eq!(claim(&h, &unused).await.0, StatusCode::UNAUTHORIZED);
+    let (s, second) = claim(&h, text(&again, "/claim/code")).await;
+    assert_eq!(s, StatusCode::OK);
+    let second = second.as_str().unwrap();
+    assert!(works(&h, second).await);
+
+    // Editing to host scope never turns the agent's copy into a host key.
+    patch_key(&h, id, json!({"scope": {"type": "host"}})).await;
+    assert!(works(&h, text(&again, "/token")).await);
+    assert!(!works(&h, second).await);
+}
+
+#[tokio::test]
+async fn a_claim_dies_with_its_key_and_its_clock_and_old_keys_are_unchanged() {
+    let h = Harness::new().await;
+    h.set_base_domain("example.test").await;
+    h.create_app("alpha").await;
+    // A key that may create apps is an app key too.
+    let creator =
+        json!({"type": "apps", "apps": [], "app_management": {"create_apps": true, "max_apps": 2}});
+
+    // The claim never outlives the key, at issue or after an edit.
+    let soon = |seconds: i64| db::fmt(db::now() + time::Duration::seconds(seconds));
+    let end = soon(120);
+    let key = new_key(&h, creator.clone(), json!(end)).await;
+    assert_eq!(text(&key, "/claim/expires_at"), end);
+    let long = new_key(&h, creator.clone(), Value::Null).await;
+    let id = text(&long, "/id");
+    let shorter = soon(60);
+    patch_key(&h, id, json!({"expires_at": shorter})).await;
+    let claim_end = |id: &str| -> String {
+        h.p.db.with(|c| {
+            c.query_row(
+                "SELECT claim_expires_at FROM keys WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        })
+    };
+    assert_eq!(claim_end(id), shorter);
+
+    // Expired claim.
+    h.p.db.with(|c| {
+        c.execute(
+            "UPDATE keys SET claim_expires_at = ?2 WHERE id = ?1",
+            [id, soon(-1).as_str()],
+        )
+        .unwrap()
+    });
+    let (s, b) = claim(&h, text(&long, "/claim/code")).await;
+    assert_eq!(
+        (s, &b["error"]["code"]),
+        (StatusCode::UNAUTHORIZED, &json!("invalid_claim"))
+    );
+
+    // A disabled key refuses without consuming the claim.
+    let id = text(&key, "/id");
+    let code = text(&key, "/claim/code");
+    patch_key(&h, id, json!({"enabled": false})).await;
+    assert_eq!(claim(&h, code).await.1["error"]["code"], "key_disabled");
+    patch_key(&h, id, json!({"enabled": true})).await;
+    assert_eq!(claim(&h, code).await.0, StatusCode::OK);
+
+    // Revoked, with and without rotation.
+    for body in [None, Some(json!({"rotate": true}))] {
+        let key = new_key(&h, creator.clone(), Value::Null).await;
+        let rotating = body.is_some();
+        let (s, _, b) = h
+            .api(
+                "DELETE",
+                "/api/v1/keys/{key_id}",
+                &format!("/api/v1/keys/{}", text(&key, "/id")),
+                Some(BOOTSTRAP),
+                body,
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert!(b.get("claim").is_none());
+        let (s, b) = claim(&h, text(&key, "/claim/code")).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let expected = if rotating {
+            "invalid_claim"
+        } else {
+            "key_revoked"
+        };
+        assert_eq!(b["error"]["code"], expected);
+    }
+
+    // Rotation racing redemption: whatever the order, nothing from before survives.
+    for _ in 0..8 {
+        let key = new_key(&h, creator.clone(), Value::Null).await;
+        let (claimed, _) = tokio::join!(
+            claim(&h, text(&key, "/claim/code")),
+            rotate(&h, text(&key, "/id"))
+        );
+        if claimed.0 == StatusCode::OK {
+            assert!(!works(&h, claimed.1.as_str().unwrap()).await);
+        }
+        assert!(!works(&h, text(&key, "/token")).await);
+    }
+
+    // A key from before this change: works as it did, gains a claim only by rotating.
+    let old = new_key(&h, creator, Value::Null).await;
+    let id = text(&old, "/id");
+    h.p.db.with(|c| {
+        c.execute(
+            "UPDATE keys SET claim_hash = NULL, claim_expires_at = NULL WHERE id = ?1",
+            [id],
+        )
+        .unwrap()
+    });
+    assert!(works(&h, text(&old, "/token")).await);
+    assert!(rotate(&h, id).await.get("claim").is_some());
 }
 
 #[tokio::test]
@@ -3148,7 +3413,7 @@ async fn wrong_or_missing_encryption_key_fails_before_anything_changes() {
     let db_path = dir.path().join("platform.db");
     rusqlite::Connection::open(&db_path)
         .unwrap()
-        .execute_batch("DROP TABLE storage_samples; DROP TRIGGER assign_app_uuid; DROP TRIGGER immutable_app_uuid; DROP INDEX apps_uuid; ALTER TABLE apps DROP COLUMN app_uuid; ALTER TABLE app_backups DROP COLUMN app_uuid; ALTER TABLE app_backups DROP COLUMN repository; ALTER TABLE apps DROP COLUMN custom_runtime; DROP TABLE app_mail; DROP TABLE host_mail; CREATE TABLE extension_declines(id TEXT); PRAGMA user_version = 21;")
+        .execute_batch("DROP TABLE storage_samples; DROP TRIGGER assign_app_uuid; DROP TRIGGER immutable_app_uuid; DROP INDEX apps_uuid; ALTER TABLE apps DROP COLUMN app_uuid; ALTER TABLE app_backups DROP COLUMN app_uuid; ALTER TABLE app_backups DROP COLUMN repository; ALTER TABLE apps DROP COLUMN custom_runtime; DROP INDEX keys_secondary; DROP INDEX keys_claim; ALTER TABLE keys DROP COLUMN secondary_hash; ALTER TABLE keys DROP COLUMN claim_hash; ALTER TABLE keys DROP COLUMN claim_expires_at; DROP TABLE app_mail; DROP TABLE host_mail; CREATE TABLE extension_declines(id TEXT); PRAGMA user_version = 21;")
         .unwrap();
     let before = std::fs::read(&db_path).unwrap();
     let err = start(dir.path(), &[("ENCRYPTION_KEY", key_b)], prov())

@@ -472,6 +472,12 @@ const MIGRATIONS: &[&str] = &[
     );",
     // D135: the per-app switch. A column, so backups and imports never carry the grant.
     "ALTER TABLE apps ADD COLUMN custom_runtime INTEGER NOT NULL DEFAULT 0;",
+    // D159: an app key's second credential and the one-time claim that mints it. Hashes only.
+    "ALTER TABLE keys ADD COLUMN secondary_hash TEXT;
+     ALTER TABLE keys ADD COLUMN claim_hash TEXT;
+     ALTER TABLE keys ADD COLUMN claim_expires_at TEXT;
+     CREATE UNIQUE INDEX keys_secondary ON keys(secondary_hash);
+     CREATE UNIQUE INDEX keys_claim ON keys(claim_hash);",
 ];
 
 /// D60, D85: the migrations that rebuild the key tables. SQLite's documented rebuild procedure
@@ -1122,11 +1128,93 @@ pub fn check_key_app_permission(
 
 pub fn key_by_hash(c: &Connection, hash: &str) -> rusqlite::Result<Option<KeyRow>> {
     c.query_row(
-        &format!("SELECT {KEY_COLS} FROM keys WHERE token_hash = ?1"),
+        // D159: either credential of one key. A claim code is deliberately not matched.
+        &format!("SELECT {KEY_COLS} FROM keys WHERE token_hash = ?1 OR secondary_hash = ?1"),
         [hash],
         key_row,
     )
     .optional()
+}
+
+/// D159: how long a claim code can be redeemed.
+pub const CLAIM_LIFETIME_SECONDS: i64 = 15 * 60;
+
+/// D159: give a key a fresh claim, returning its expiry (never later than the key's own).
+/// `None`, storing nothing, for a host key and for a revoked or expired one.
+pub fn issue_claim(c: &Connection, id: &str, claim_hash: &str) -> rusqlite::Result<Option<String>> {
+    let Some(key) = key_by_id(c, id)? else {
+        return Ok(None);
+    };
+    if key.scope_type == "host"
+        || matches!(
+            key.check_active(),
+            Err(KeyError::Revoked | KeyError::Expired)
+        )
+    {
+        return Ok(None);
+    }
+    let mut until = now() + time::Duration::seconds(CLAIM_LIFETIME_SECONDS);
+    if let Some(end) = key.expires_at.as_deref().and_then(parse_time) {
+        until = until.min(end);
+    }
+    let until = fmt(until);
+    c.execute(
+        "UPDATE keys SET claim_hash = ?2, claim_expires_at = ?3 WHERE id = ?1",
+        params![id, claim_hash, until],
+    )?;
+    Ok(Some(until))
+}
+
+/// D159: forget the secondary credential and any unredeemed claim.
+fn drop_secondary(c: &Connection, id: &str) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE keys SET secondary_hash = NULL, claim_hash = NULL, claim_expires_at = NULL WHERE id = ?1",
+        [id],
+    )?;
+    Ok(())
+}
+
+#[derive(Debug)]
+pub enum ClaimOutcome {
+    Claimed(Box<KeyRow>),
+    /// Unknown, already used, replaced by a rotation, or expired.
+    Invalid,
+    /// The key behind the claim cannot authenticate; the claim is not consumed.
+    Refused(KeyError),
+}
+
+/// D159: check the key, consume the claim and store the secondary in one transaction.
+pub fn redeem_claim(
+    c: &mut Connection,
+    claim_hash: &str,
+    secondary_hash: &str,
+) -> rusqlite::Result<ClaimOutcome> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let found: Option<(String, String)> = tx
+        .query_row(
+            "SELECT id, claim_expires_at FROM keys WHERE claim_hash = ?1",
+            [claim_hash],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((id, until)) = found else {
+        return Ok(ClaimOutcome::Invalid);
+    };
+    let Some(key) = key_by_id(&tx, &id)? else {
+        return Ok(ClaimOutcome::Invalid);
+    };
+    if let Err(e) = key.check_active() {
+        return Ok(ClaimOutcome::Refused(e));
+    }
+    if key.scope_type == "host" || parse_time(&until).is_none_or(|t| t <= now()) {
+        return Ok(ClaimOutcome::Invalid);
+    }
+    tx.execute(
+        "UPDATE keys SET secondary_hash = ?2, claim_hash = NULL, claim_expires_at = NULL WHERE id = ?1",
+        params![id, secondary_hash],
+    )?;
+    tx.commit()?;
+    Ok(ClaimOutcome::Claimed(Box::new(key)))
 }
 
 pub fn key_by_id(c: &Connection, id: &str) -> rusqlite::Result<Option<KeyRow>> {
@@ -1371,6 +1459,7 @@ pub enum RotationOutcome {
     /// A new token hash replaced the old one on this row, or the key is revoked and got
     /// a fresh one, so it cannot be replayed if it is ever restored.
     Rotated {
+        claim_expires_at: Option<String>,
         id: String,
         name: String,
     },
@@ -1394,6 +1483,7 @@ pub fn rotate_key(
     c: &mut Connection,
     id: &str,
     new_hash: &str,
+    claim_hash: &str,
 ) -> rusqlite::Result<RotationOutcome> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let Some(key) = key_by_id(&tx, id)? else {
@@ -1409,9 +1499,12 @@ pub fn rotate_key(
         "UPDATE keys SET token_hash = ?2 WHERE id = ?1",
         params![key.id, new_hash],
     )?;
+    drop_secondary(&tx, &key.id)?;
+    let claim_expires_at = issue_claim(&tx, &key.id, claim_hash)?;
     tx.execute("DELETE FROM sessions WHERE key_id = ?1", [&key.id])?;
     tx.commit()?;
     Ok(RotationOutcome::Rotated {
+        claim_expires_at,
         id: key.id,
         name: key.name,
     })
@@ -1492,6 +1585,26 @@ pub fn update_key_scope(
             key.enabled
         ],
     )?;
+    // D159: a host key has only its primary, and a claim never outlives its key.
+    if key.scope_type == "host" {
+        drop_secondary(&tx, &current.id)?;
+    } else if let Some(end) = key.expires_at.as_deref().and_then(parse_time) {
+        let until: Option<String> = tx.query_row(
+            "SELECT claim_expires_at FROM keys WHERE id = ?1",
+            [&current.id],
+            |r| r.get(0),
+        )?;
+        if until
+            .as_deref()
+            .and_then(parse_time)
+            .is_some_and(|t| t > end)
+        {
+            tx.execute(
+                "UPDATE keys SET claim_expires_at = ?2 WHERE id = ?1",
+                params![current.id, fmt(end)],
+            )?;
+        }
+    }
     if current.enabled && !key.enabled {
         // D10/D77: a session dies with the key being usable.
         tx.execute("DELETE FROM sessions WHERE key_id = ?1", [&current.id])?;
@@ -1587,6 +1700,7 @@ fn revoke(c: &mut Connection, id: &str, new_hash: Option<&str>) -> rusqlite::Res
     if key.revoked_at.is_some() {
         // D65: an already-dead row still takes a fresh hash when one is asked for.
         if let Some(hash) = new_hash {
+            drop_secondary(&tx, &key.id)?;
             tx.execute(
                 "UPDATE keys SET token_hash = ?2 WHERE id = ?1",
                 params![key.id, hash],
@@ -1612,6 +1726,9 @@ fn revoke(c: &mut Connection, id: &str, new_hash: Option<&str>) -> rusqlite::Res
         "UPDATE keys SET revoked_at = ?2, token_hash = COALESCE(?3, token_hash) WHERE id = ?1",
         params![id, now_string(), new_hash],
     )?;
+    if new_hash.is_some() {
+        drop_secondary(&tx, id)?;
+    }
     // D10: a session dies with its key.
     tx.execute("DELETE FROM sessions WHERE key_id = ?1", [id])?;
     let key = key_by_id(&tx, id)?.expect("row exists");

@@ -1614,26 +1614,48 @@
     var key = await transport.request("/api/v1/keys", {
       method: "POST", body: { name: name || (app ? app.id + " agent" : "agent"), scope: scope, expires_at: null },
     });
-    return { token: key.token, scope: scope };
+    return { id: key.id, token: key.token, claim: key.claim, scope: scope };
   }
 
   async function createAgentKey(app) {
     showAgentHandoff(await requestAgentKey(app), app);
   }
 
-  /* The prompt to paste. It carries the key, quoted, so one paste is enough. */
-  function showAgentHandoff(key, app) {
-    var prompt = api.agentInstructions(window.location.origin, key.scope, key.token);
-    var pre = el("pre", { class: "agent-instructions" }, prompt);
-    var status = el("span", { class: "small muted", role: "status" });
-    var copy = el("button", { type: "button", class: "button primary" }, "Copy prompt and key");
-    var done = el("button", { type: "button", class: "button" }, "Done");
+  /* D159: the prompt to paste, with its own copy control. It carries a claim code, never
+     the key. `status` reports the copy. */
+  function agentPromptNodes(scope, issued, status) {
+    var text = api.agentInstructions(window.location.origin, scope, issued);
+    if (!text) return [el("p", { class: "small" }, "To get an agent prompt, open this dashboard over HTTPS and rotate the key.")];
+    var pre = el("pre", { class: "agent-instructions" }, text);
+    var copy = el("button", { type: "button", class: "button small", "aria-label": "Copy agent prompt" }, "Copy");
     copy.addEventListener("click", async function () {
-      status.textContent = await copyToClipboard(pre.textContent, pre) ? "Copied. Paste it to your agent." : "Copy failed. Copy the selected text.";
+      status.textContent = await copyToClipboard(pre.textContent, pre) ? "Prompt copied. Paste it to your agent." : "Copy failed. Copy the selected text.";
     });
+    return [
+      el("div", { class: "copy-head" }, el("span", { class: "copy-label" }, "Agent prompt"), copy),
+      pre,
+      el("p", { class: "small muted" }, "The prompt's code works once, until " + api.formatDateTime(issued.claim.expires_at) + ". Rotate the key for a new one."),
+    ];
+  }
+
+  /* The first-run handoff: the key once, and the prompt for the agent. */
+  function showAgentHandoff(key, app) {
+    var status = el("span", { class: "small muted", role: "status" });
+    var shown = textInput({ value: key.token });
+    shown.readOnly = true;
+    shown.className = "mono";
+    shown.setAttribute("aria-label", "API key");
+    var copy = el("button", { type: "button", class: "button small", "aria-label": "Copy key" }, "Copy");
+    copy.addEventListener("click", async function () {
+      status.textContent = await copyToClipboard(shown.value, shown) ? "Key copied." : "Copy failed. Copy the selected text.";
+    });
+    var done = el("button", { type: "button", class: "button primary" }, "Done");
+    var prompt = agentPromptNodes(key.scope, key, status);
     function finish() {
-      pre.textContent = "";
+      shown.value = "";
       key.token = null;
+      key.claim = null;
+      prompt.forEach(function (node) { node.textContent = ""; });
       if (app) goToApp(app.id);
       else closeModal();
     }
@@ -1642,9 +1664,9 @@
       el("p", null, app
         ? "The key only opens " + app.id + ". It's shown once, and you can revoke it under Keys."
         : "The key only opens apps this agent creates. It's shown once, and you can revoke it under Keys."),
-      pre, el("div", { class: "modal-actions" }, status, done, copy),
-    ], finish);
-    copy.focus();
+      el("div", { class: "copy-line" }, el("span", { class: "copy-label" }, "API key"), shown, copy),
+    ].concat(prompt, [el("div", { class: "modal-actions" }, status, done)]), finish);
+    done.focus();
   }
 
   function openCreateAppDialog(onCreated) {
@@ -5864,15 +5886,15 @@
           rotateBtn.addEventListener("click", function () {
             var action = async function () {
               var rotated = await transport.request("/api/v1/keys/" + encodeURIComponent(key.id) + "/rotate", { method: "POST", body: {} });
-              return rotated && rotated.token;
+              return rotated;
             };
             confirmDialog({
               title: "Rotate key \"" + key.name + "\" (" + key.id + ")?",
-              body: "The current token stops working immediately and any dashboard session signed in with it ends. The key keeps its ID, name, scope and expiry, and nothing else about the platform changes. The new token is shown once, right after — copy it into whatever uses this key.",
+              body: "The current token stops working immediately and any dashboard session signed in with it ends. The key keeps its ID, name, scope and expiry, and nothing else about the platform changes. The new token is shown once, right after — copy it into whatever uses this key, or give an agent the new prompt.",
               confirmLabel: "Rotate key",
               action: async function () {
-                var token = await action();
-                showNewToken(key, token);
+                var rotated = await action();
+                showNewToken(key, rotated && rotated.token, null, rotated);
               },
             }).then(function (done) {
               if (done) renderKeys();
@@ -5908,7 +5930,7 @@
 
   /* D65: the rotated token exists only in this response, so it is shown once, in
      the same token box creation uses. Nothing is written to browser storage. */
-  function showNewToken(key, token, email) {
+  function showNewToken(key, token, email, rotated) {
     var shown = el("input", { type: "text", readonly: true, class: "mono", value: token || "" });
     shown.setAttribute("aria-label", email ? "Generated password" : "New key token (shown once)");
     var copyBtn = el("button", { type: "button", class: "button small" }, "Copy");
@@ -5931,10 +5953,12 @@
       shown.value = "";
       closeModal();
     });
+    var status = el("span", { class: "small muted", role: "status" });
+    var prompt = rotated && rotated.claim ? agentPromptNodes(key.scope, rotated, status).concat([status]) : [];
     var modal = infoDialog(email ? "Password for " + email : "New token for \"" + key.name + "\"", [
       alertBox("warning", "Shown once", email ? "Save this password now. You cannot view it again." : "The previous token no longer works and its sessions have ended. Copy this one now; only its hash is stored."),
       el("div", { class: "token-box" }, shown, el("div", { class: "row" }, copyBtn, dismissBtn)),
-    ]);
+    ].concat(prompt));
     shown.focus();
     shown.select();
     return modal;
@@ -6342,7 +6366,7 @@
         var payload = { name: name, scope: scope, expires_at: expiry };
         var created = await transport.request("/api/v1/keys", { method: "POST", body: payload });
         if (!dialog.isConnected) return;
-        showTokenOnce(created.token, scope);
+        showTokenOnce(created, scope);
         renderKeys();
       } catch (err) {
         alertSlot.appendChild(errorAlert(err));
@@ -6354,7 +6378,8 @@
       }
     });
 
-    function showTokenOnce(currentToken, keyScope) {
+    function showTokenOnce(issued, keyScope) {
+      var currentToken = issued.token;
       var status = el("span", { class: "small muted", role: "status" });
       // One copy control: a failed copy leaves the source selected to copy by hand.
       function copyButton(name, source, textOf, done, primary) {
@@ -6382,14 +6407,8 @@
         el("p", { class: "small" }, "Save this key now. It’s shown once."),
         el("div", { class: "key-pane" }, urlLine, keyLine),
       ];
-      // The agent prompt carries the URL, scope and key, so one paste is enough. An
-      // edit has no token and nothing to hand over.
-      if (!editing && isAppKey) {
-        var pre = el("pre", { class: "agent-instructions" }, api.agentInstructions(window.location.origin, keyScope, currentToken));
-        content.push(el("div", { class: "copy-head" },
-          el("span", { class: "copy-label" }, "Agent prompt"),
-          copyButton("Copy agent prompt", pre, function () { return pre.textContent; }, "Prompt copied with the key.")), pre);
-      }
+      // An edit has no token and nothing to hand over.
+      if (!editing && isAppKey) content = content.concat(agentPromptNodes(keyScope, issued, status));
       var dismissBtn = el("button", { type: "button", class: "button small" }, "Dismiss — I saved it");
       dismissBtn.addEventListener("click", function () {
         currentToken = null;

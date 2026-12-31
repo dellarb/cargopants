@@ -20,6 +20,19 @@ If you fetched this page from a different address, use that one.
 This page is all you need for a normal deploy. Look up anything else in
 `$API/SKILL-reference.md` by section, or in `/openapi.json`.
 
+## Got a claim code instead of a key?
+
+A claim code is not a key. Run the command from your instructions once: it redeems the code at
+`POST $API/api/v1/keys/claim` and writes the key to a private file without showing it. Then
+set the key from that file in each shell, and never print it:
+
+```sh
+KEY="$(cat <the file from your instructions>)"
+```
+
+The code works once, for 15 minutes. If the claim fails, stop and ask for the key to be
+rotated.
+
 ## 1. See what your key can do
 
 ```sh

@@ -59,6 +59,7 @@ required key switch. App-key discovery is independent of switches.
 | POST | /api/v1/keys | – | ✓ | – | 1 | only host keys issue keys (D4); a key may name one app or an explicit app set (D60) | |
 | PATCH | /api/v1/keys/{key_id} | – | ✓ | – | 1 | changes a live key's name, expiry and whole scope in place; the token never changes (D67); the supplied management key (`409 supplied_key`, D45) and dead rows (`409 key_not_revoked`) are refused | |
 | DELETE | /api/v1/keys/{key_id} | – | ✓ | – | 1 | last non-expiring host key protected (D3); the one revocation path for every key shape; `purge=true` deletes an already revoked or expired row (D63) | |
+| POST | /api/v1/keys/claim | ✓ | – | – | 1 | the one-time claim code is the only credential accepted and does nothing else (D159); returns the app key's secondary credential | |
 | POST | /api/v1/keys/{key_id}/rotate | – | ✓ | – | 1 | replaces one key's token in place, any key shape (D65); the supplied management key is rotated through its variable (`409 supplied_key`, D45) | |
 | GET | /api/v1/apps | – | ✓ | ✓ | 1 | an app key sees only the apps its own credential names, and only those; optional passive refresh leaves session idle time unchanged (D10) | |
 | POST | /api/v1/apps | – | ✓ | ✓ | 1 | optional human superuser; managed identity by default (D70, D110); an app key only with the `create_apps` duty of an app-set key, ID, optional mode and version pin, Deploy-bundle grant (Deploy and Upload Releases), capped by `max_apps` unless unlimited (D64) | |

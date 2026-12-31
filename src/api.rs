@@ -376,6 +376,13 @@ pub fn router(p: Arc<Platform>) -> (Router, Vec<RouteInfo>) {
         &[Host],
         post(create_key).with_state(p.clone()),
     );
+    // D159: redeem a one-time claim code; the handler reads the code itself.
+    r.add(
+        "POST",
+        "/api/v1/keys/claim",
+        &[Anonymous],
+        post(claim_key).with_state(p.clone()),
+    );
     r.add(
         "DELETE",
         "/api/v1/keys/{key_id}",
@@ -2648,6 +2655,8 @@ async fn create_key(
     let r = row.clone();
     let scopes = app_scopes.clone();
     let mgmt = management;
+    let code = keys::new_token();
+    let code_hash = keys::hash(&code);
     let inserted =
         p.db.run(move |c| {
             // D60: every named app must exist and not be mid-deletion; a missing one makes
@@ -2659,7 +2668,7 @@ async fn create_key(
             for app in named {
                 match db::get_app(c, app)? {
                     Some(a) if a.lifecycle != "deleting" => {}
-                    _ => return Ok(false),
+                    _ => return Ok(None),
                 }
             }
             if r.scope_type == "apps" {
@@ -2667,15 +2676,16 @@ async fn create_key(
             } else {
                 db::insert_key(c, &r)?;
             }
-            Ok::<_, rusqlite::Error>(true)
+            Ok::<_, rusqlite::Error>(Some(db::issue_claim(c, &r.id, &code_hash)?))
         })
         .await?;
-    if !inserted {
+    let Some(claim_expires_at) = inserted else {
         return Err(ApiError::app_not_found());
-    }
+    };
     log_key_event(&p, crate::hostlog::KEY_CREATED, "created", &row);
     let mut v = key_json(&row, &app_scopes, &management, false);
     v["token"] = Value::String(token);
+    add_claim(&mut v, code, claim_expires_at);
     Ok((StatusCode::CREATED, Json(v)).into_response())
 }
 
@@ -2734,9 +2744,17 @@ async fn rotate_key(
     let token = keys::new_token();
     let hash = keys::hash(&token);
     let id = key_id.clone();
-    let outcome = p.db.run(move |c| db::rotate_key(c, &id, &hash)).await?;
-    let id = match outcome {
-        db::RotationOutcome::Rotated { id, .. } => id,
+    let code = keys::new_token();
+    let code_hash = keys::hash(&code);
+    let outcome =
+        p.db.run(move |c| db::rotate_key(c, &id, &hash, &code_hash))
+            .await?;
+    let (id, claim_expires_at) = match outcome {
+        db::RotationOutcome::Rotated {
+            id,
+            claim_expires_at,
+            ..
+        } => (id, claim_expires_at),
         db::RotationOutcome::NotFound { .. } => {
             return Err(ApiError::new(
                 StatusCode::NOT_FOUND,
@@ -2748,7 +2766,51 @@ async fn rotate_key(
             return Err(supplied_rotation_error(&id, &name));
         }
     };
-    Ok(ok(rotated_json(&p, &id, token).await?))
+    let mut v = rotated_json(&p, &id, token).await?;
+    add_claim(&mut v, code, claim_expires_at);
+    Ok(ok(v))
+}
+
+/// D159: the claim code appears once, beside the token, and only when one was stored.
+fn add_claim(v: &mut Value, code: String, expires_at: Option<String>) {
+    if let Some(expires_at) = expires_at {
+        v["claim"] = json!({"code": code, "expires_at": expires_at});
+    }
+}
+
+/// D159: `POST /api/v1/keys/claim`. The claim code is the bearer value and authorizes nothing
+/// else; the body of the answer is the secondary key alone, so a client can write it to a file.
+async fn claim_key(State(p): State<Arc<Platform>>, req: Request) -> Result<Response, ApiError> {
+    let invalid = || {
+        ApiError::unauthorized(
+            "invalid_claim",
+            "the claim code is not valid: it was used, replaced or has expired; rotate the key for a new one",
+        )
+    };
+    let code = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, code)| code.trim())
+        .filter(|code| keys::plausible_token(code))
+        .ok_or_else(invalid)?;
+    let code_hash = keys::hash(code);
+    let token = keys::new_token();
+    let hash = keys::hash(&token);
+    match p
+        .db
+        .run(move |c| db::redeem_claim(c, &code_hash, &hash))
+        .await?
+    {
+        db::ClaimOutcome::Claimed(row) => {
+            log_key_event(&p, crate::hostlog::KEY_CLAIMED, "claimed", &row);
+            Ok(([(header::CACHE_CONTROL, "no-store")], token).into_response())
+        }
+        db::ClaimOutcome::Invalid => Err(invalid()),
+        db::ClaimOutcome::Refused(e) => Err(key_error(e)),
+    }
 }
 
 /// D45/D65: the environment re-applies this credential on every start, so a rotation of it

@@ -12,6 +12,12 @@ assets (six binaries, `install.sh`, `install.ps1`, licences and `SHA256SUMS`). A
 match the versions in `Cargo.toml` and `cli/Cargo.toml`. The installers download from their own
 release tag.
 
+## Unreleased
+
+- **The agent prompt no longer contains your key.** It carries a one-time claim code, valid for
+  15 minutes, that the agent exchanges for a second key saved to a private file. Rotate an
+  existing app key to use this (D159).
+
 ## v0.1.0-beta.4
 
 - **A deploy prints an address that opens.** On the LAN quick start the CLI printed the app's

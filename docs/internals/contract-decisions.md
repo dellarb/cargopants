@@ -27,7 +27,7 @@ when an entire decision retires. Resolve conflicting rules in the affected recor
   [D127](#d127--trusted-app-keys), [D60](#d60--one-credential-for-an-explicit-set-of-apps), [D61](#d61--discovery-reports-a-single-app-keys-effective-permissions), [D64](#d64--app-set-keys-may-be-issued-app-management-duties)
   [D85](#d85--upload-and-deploy-are-independent), [D65](#d65--one-keys-token-can-be-rotated-in-place-and-a-revoke-can-rotate), [D67](#d67--a-live-keys-settings-can-be-edited-in-place-without-a-new-token), [D63](#d63--a-dead-key-row-can-be-deleted-and-the-dashboard-keeps-stubs-out-of-the-way)
   [D77](#d77--a-key-can-be-switched-off-and-on-without-revoking-it), [D79](#d79--apps-can-be-enabled-and-disabled-by-a-deploy-key-builds-on-d30-d53), [D149](#d149--deleting-an-app-deletes-the-keys-that-only-served-it)
-
+  [D159](#d159--an-agent-gets-an-app-keys-second-credential-with-a-one-time-claim-extends-d4-d65)
 - [PocketBase administration and users](#pocketbase-administration-and-users)
   [D6](#d6--initial-superuser-mechanism-no-argvlog-exposure), [D70](#d70--managed-identity-by-default), [D75](#d75--the-managed-identitys-email-names-the-platform), [D110](#d110--managed-pocketbase-access-per-app-extends-d42-d71-d76-d80-d105-d108-d109)
   [D111](#d111--resumable-managed-access-changes-extends-d110-d108-d13), [D42](#d42--managed-record-access), [D114](#d114--one-managed-sign-in-per-burst-and-a-visible-rate-limit-extends-d42), [D46](#d46--accounts-with-a-schema-defined-user-model)
@@ -557,8 +557,8 @@ live service was touched.
   deploys it through the ordinary release API.
 - **New app wizard.** Creating asks for the ID alone; everything else is under Advanced. The app
   exists after the first step, so every later step can be abandoned. The agent step issues an app-set
-  key with Upload and Deploy on that one app. Its prompt includes the key, unlike **Copy agent
-  instructions** under Keys, because the operator asked for exactly that hand-over.
+  key with Upload and Deploy on that one app. Its prompt carries a one-time claim
+  code, not the key (D159).
 - **First upload.** With no live release the upload form offers **Deploy it straight away**, on by
   default. Later uploads default to staging, as before.
 - **Visitor pages.** A browser that reaches an undeployed app or an unknown hostname gets a small
@@ -1076,6 +1076,29 @@ whose only app it is, unless that key holds `create_apps` (it can still make app
 key would otherwise stay listed with no access. Keys with other apps lose only this entry;
 host keys are unaffected. Revoked and expired rows that match are removed too, and dashboard
 sessions of a removed key end. A `delete_apps` key that deletes its only app removes itself.
+
+### D159 — An agent gets an app key's second credential with a one-time claim (extends D4, D65)
+
+- **Problem.** The agent prompt quoted the app key, so the key stayed in chat logs.
+- **One key, two credentials.** Creating or rotating an app key (`app` or `apps` scope,
+  including one that may create apps) returns the primary token and a claim code. Redeeming
+  the code at `POST /api/v1/keys/claim` returns a separately generated secondary token.
+  Both belong to the one key ID, so scope, enabled state, expiry, edits, revocation and
+  rotation apply to both. Only SHA-256 hashes are stored. Host keys, including the
+  configured management key, never get either.
+- **The claim.** 256 random bits, valid 15 minutes and never past the key's expiry,
+  redeemable once. It authenticates nothing else. Checking the key, consuming the claim and
+  storing the secondary happen in one transaction. A new claim comes only from rotating.
+- **Rotation** replaces the primary, drops the secondary and any unused claim, and issues
+  one new claim, atomically. Revoke-with-rotate drops them and issues none. Editing a key to
+  host scope drops them.
+- **Existing keys** are unchanged until rotated.
+- **The prompt** carries the claim code and one command that writes the response to
+  `~/.config/agent-keys/<host>/<app or key id>.key` with mode 0600. The dashboard offers that
+  command only for HTTPS, loopback or a private LAN address, the CLI's rule (D157).
+- **Limits.** This keeps the key out of the transcript; it does not stop the agent from
+  reading the file. If a claim's response is lost, rotate. A claim someone else used first
+  shows up as `401 invalid_claim` for the agent.
 
 ## PocketBase administration and users
 
@@ -3302,7 +3325,8 @@ step already goes through, instead of opening the database in the gateway's proc
     use warning level.
   - Sign-in: `host.login_succeeded` (key id and name), `host.login_failed` (**at most one per
     minute**, with `suppressed` counting the rest), `host.logout`.
-  - Keys: `host.key_created`, `host.key_rotated`, `host.key_revoked` (metadata only).
+  - Keys: `host.key_created`, `host.key_rotated`, `host.key_claimed` (D159),
+    `host.key_revoked` (metadata only).
   - Settings and apps: `host.settings_changed` (changed field names and the key id),
     `host.app_created`, `host.app_updated` (D134: hostnames added, removed or made primary, and
     the names of changed variables, never values), `host.app_deleted`, `host.app_logs_cleared`

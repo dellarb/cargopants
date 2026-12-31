@@ -361,39 +361,36 @@ test("app-set wizard duties: both default off, a blank maximum is Unlimited and 
   assert.deepEqual(api.appSetDuties({ createApps: false, max: "9" }), { ok: true, management: null });
 });
 
-test("copy agent instructions: management URL, scope and the key, two lines", () => {
-  const single = api.agentInstructions("https://manage.example.test", {
-    type: "apps", apps: [{ app: "notes", permissions: { upload_releases: true, deploy: true } }],
-  });
-  assert.match(single, /Fetch https:\/\/manage\.example\.test\/SKILL\.md with curl,/, "the guide URL is exact");
-  assert.match(single, /GET https:\/\/manage\.example\.test\/api\/v1\/info/, "/info first");
-  assert.match(single, /Use the API key given with this message\. This key's scope: notes\./);
-  assert.match(single, /Change or fix an existing app/);
-  assert.match(single, /^Work on my PocketBase app/);
-  assert.equal(single.split("\n").length, 2, "the prompt stays short");
-  assert.equal(/Create an app, then deploy/.test(single), false, "no create path for a key that cannot create apps");
-  assert.equal(/build the one I ask for/.test(single), false, "no build sentence for a key that cannot create apps");
-  // With the token in hand it is quoted into the prompt, inline with the scope.
-  const withKey = api.agentInstructions("https://manage.example.test", { type: "apps", apps: [{ app: "notes" }] }, "cph_abc123");
-  assert.match(withKey, /Use the API key "cph_abc123"\. This key's scope: notes\. Follow "Change or fix an existing app" in the guide\.$/);
-  // A creating key gets the create-then-deploy path, from /info and the Create apps duty.
-  const creating = api.agentInstructions("https://manage.example.test/", {
-    type: "apps", apps: [{ app: "notes" }], app_management: { create_apps: true, unlimited: true },
-  });
-  assert.match(creating, /Fetch https:\/\/manage\.example\.test\/SKILL\.md with curl,/, "a trailing slash is dropped");
-  assert.match(creating, /If there's no app in this folder, build the one I ask for\./);
-  assert.match(creating, /This key's scope: existing apps notes, plus apps it creates\./);
-  assert.match(creating, /Create an app, then deploy/);
-  assert.equal(/Change or fix an existing app/.test(creating), false, "a creating key is told the create path");
-  const creatingEmpty = api.agentInstructions("https://m.test", { type: "apps", apps: [], app_management: { create_apps: true } });
-  assert.match(creatingEmpty, /This key's scope: any app it creates\./);
-  // Several apps are named; a one-app key names its app; a host key names everything.
-  const multiple = api.agentInstructions("http://127.0.0.1:8080", { type: "apps", apps: [{ app: "notes" }, { app: "blog" }] });
-  assert.match(multiple, /This key's scope: notes, blog\./);
-  assert.match(api.agentInstructions("https://m.test", { type: "app", app: "notes" }), /This key's scope: notes\./);
-  assert.match(api.agentInstructions("https://m.test", { type: "host" }), /This key's scope: every app \(host key\)\./);
-  assert.ok(api.agentInstructions("", { type: "app", app: "notes" }).includes("Fetch <management URL>/SKILL.md with curl"));
-  assert.equal(api.agentInstructions.length, 3, "(origin, scope, key)");
+test("agent prompt: a claim command, never the key, only where a key may travel", () => {
+  const issued = { id: "k_0123456789abcdef", token: "cph_primary", claim: { code: "cph_code", expires_at: "2026-01-01T00:00:00Z" } };
+  const scope = { type: "apps", apps: [{ app: "notes", permissions: { upload_releases: true, deploy: true } }] };
+  const single = api.agentInstructions("https://manage.example.test", scope, issued);
+  assert.equal(single.split("\n")[1],
+    "(umask 077; mkdir -p ~/.config/agent-keys/manage.example.test && curl -fsS -X POST -H 'Authorization: Bearer cph_code' -o ~/.config/agent-keys/manage.example.test/notes.key 'https://manage.example.test/api/v1/keys/claim')");
+  assert.equal(single.includes("cph_primary"), false, "the key itself is never in the prompt");
+  assert.match(single, /Then fetch https:\/\/manage\.example\.test\/SKILL\.md with curl/);
+  assert.match(single, /KEY="\$\(cat ~\/\.config\/agent-keys\/manage\.example\.test\/notes\.key\)"/);
+  assert.match(single, /This key's scope: notes\. Follow "Change or fix an existing app"/);
+  assert.equal(/Warning/.test(single), false);
+
+  const creating = api.agentInstructions("https://m.test/", { type: "apps", apps: [], app_management: { create_apps: true } }, issued);
+  assert.match(creating, /agent-keys\/m\.test\/k_0123456789abcdef\.key /, "a creating key is filed under its ID");
+  assert.match(creating, /This key's scope: any app it creates\. Follow "Create an app, then deploy"/);
+
+  const lan = api.agentInstructions("http://192.168.1.20:8080", scope, issued);
+  assert.match(lan, /curl -fsS --noproxy '\*' -X POST/);
+  assert.match(lan, /agent-keys\/192\.168\.1\.20_8080\/notes\.key/);
+  assert.match(lan, /Warning: this is plain HTTP on a private LAN/);
+  for (const local of ["http://cargo.localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080"]) {
+    const prompt = api.agentInstructions(local, scope, issued);
+    assert.match(prompt, /--noproxy/, local);
+    assert.equal(/Warning/.test(prompt), false, local);
+  }
+  assert.match(api.agentInstructions("http://[fd00::1]:8080", scope, issued), /Warning/);
+  for (const unsafe of ["http://manage.example.test", "http://8.8.8.8", "http://192-168-1-20.sslip.io:8080", "http://172.32.0.1", ""]) {
+    assert.equal(api.agentInstructions(unsafe, scope, issued), "", unsafe);
+  }
+  assert.equal(api.agentInstructions("https://m.test", scope, { id: "k", token: "t" }), "", "no claim, no prompt");
 });
 
 test("app-set wizard scope: zero apps only for a creating key; the cap counts the initial apps; no 32 ceiling", () => {

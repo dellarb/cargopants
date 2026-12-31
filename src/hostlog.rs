@@ -36,6 +36,7 @@ pub const LOGIN_FAILED: &str = "host.login_failed";
 pub const LOGOUT: &str = "host.logout";
 pub const KEY_CREATED: &str = "host.key_created";
 pub const KEY_ROTATED: &str = "host.key_rotated";
+pub const KEY_CLAIMED: &str = "host.key_claimed";
 pub const KEY_REVOKED: &str = "host.key_revoked";
 pub const SETTINGS_CHANGED: &str = "host.settings_changed";
 pub const APP_CREATED: &str = "host.app_created";
@@ -50,7 +51,7 @@ pub const PREVIEW_STOPPED: &str = "host.preview_stopped";
 pub const PREVIEW_FAILED: &str = "host.preview_failed";
 
 /// Every name the host log can carry (D120 documents each; a test holds the two together).
-pub const EVENTS: [&str; 34] = [
+pub const EVENTS: [&str; 35] = [
     STARTED,
     STOPPING,
     STOPPED,
@@ -59,6 +60,7 @@ pub const EVENTS: [&str; 34] = [
     LOGOUT,
     KEY_CREATED,
     KEY_ROTATED,
+    KEY_CLAIMED,
     KEY_REVOKED,
     SETTINGS_CHANGED,
     APP_CREATED,

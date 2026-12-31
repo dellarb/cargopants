@@ -1121,6 +1121,39 @@
         }
       }
     },
+    "/api/v1/keys/claim": {
+      "post": {
+        "tags": [
+          "keys"
+        ],
+        "operationId": "claimKey",
+        "summary": "Redeem a one-time claim code for an app key's secondary credential (D159).",
+        "description": "Send the claim code as `Authorization: Bearer <code>`, with no body. The code\nauthorizes this call only. It works once, for 15 minutes or until the key expires if\nthat is sooner, and rotating the key replaces it. The response body is the secondary\nkey and nothing else, so a client can write it straight to a private file. It has the\nsame ID, scope, expiry, revocation and rotation as the primary. A code that is\nunknown, used, replaced or expired is refused with `401` and the code `invalid_claim`. A revoked, expired or\ndisabled key is refused without consuming the code. A sent cookie is ignored.\n",
+        "x-status": "implemented",
+        "x-phase": 1,
+        "x-scopes": [
+          "anonymous"
+        ],
+        "security": [
+          {}
+        ],
+        "responses": {
+          "200": {
+            "description": "The secondary key (shown once), `Cache-Control` `no-store`.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
     "/api/v1/keys/{key_id}/rotate": {
       "parameters": [
         {
@@ -1133,7 +1166,7 @@
         ],
         "operationId": "rotateKey",
         "summary": "Replace one key's token in place, keeping its id, name, scope and expiry (D65).",
-        "description": "Rotation is the safe way to retire a leaked or shared credential: the key keeps\neverything except its token, and the token is returned once in the create\nresponse's shape, so store it before using it. The previous token stops\nauthenticating immediately and dashboard sessions minted from it end (D10). A host\nkey rotates a host key, an app key or an app-set key; an app key cannot rotate\nanything. Revoked and expired rows can be rotated too, which makes the stub\nunreplayable; a rotation never revives a key.\n\nThe configured management key cannot be rotated here: the variable would restore\nits own value at the next start (`409 supplied_key`). Set a new\n`MANAGEMENT_KEY` and restart instead (D45).\n",
+        "description": "Rotation is the safe way to retire a leaked or shared credential: the key keeps\neverything except its token, and the token is returned once in the create\nresponse's shape, so store it before using it. The previous token stops\nauthenticating immediately and dashboard sessions minted from it end (D10). For an\napp key, any secondary key and unused claim code end in the same transaction, and the\nresponse carries a new `claim` (D159). A host\nkey rotates a host key, an app key or an app-set key; an app key cannot rotate\nanything. Revoked and expired rows can be rotated too, which makes the stub\nunreplayable; a rotation never revives a key.\n\nThe configured management key cannot be rotated here: the variable would restore\nits own value at the next start (`409 supplied_key`). Set a new\n`MANAGEMENT_KEY` and restart instead (D45).\n",
         "x-status": "implemented",
         "x-phase": 1,
         "x-scopes": [
@@ -7807,6 +7840,25 @@
               "token": {
                 "type": "string",
                 "description": "Shown once. `<KEY_TOKEN_PREFIX>_` + 43 base64url chars (D115: tokens issued under an earlier prefix keep authenticating)."
+              },
+              "claim": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "code",
+                  "expires_at"
+                ],
+                "description": "D159. Present when an app key is created or rotated; never for a host key.",
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "description": "Shown once. Redeem at `POST /api/v1/keys/claim`."
+                  },
+                  "expires_at": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
               }
             }
           }
