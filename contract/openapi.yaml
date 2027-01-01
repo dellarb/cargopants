@@ -3825,7 +3825,7 @@ components:
         app: {$ref: "#/components/schemas/AppId"}
         permissions: {$ref: "#/components/schemas/AppKeyPermissions"}
     AppKeyPermissions:
-      description: "D127. Omitted permissions grant upload_releases and deploy. Explicit switches default off. Data access allows reading, creating, changing and deleting records across current and future ordinary base collections, bypassing app rules."
+      description: "D127. Omitted permissions grant upload_releases and deploy. Explicit switches default off. Data access allows reading, creating, changing and deleting records across current and future ordinary base collections, bypassing app rules. Full access to the app's own database: no per-table, per-field or per-user scope; it can change app permission, role, grant and audit records, so app behaviour and user permissions may change indirectly and app audit records are not tamper-proof against such a key. It grants no code-edit, build, deploy, app deletion or management-key privilege. Apps needing limited record access should expose their own scoped API and not issue a Data access key."
       type: object
       additionalProperties: false
       properties:

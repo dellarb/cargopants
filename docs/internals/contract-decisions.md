@@ -823,8 +823,16 @@ entries. Only explicit code grants survive alongside existing app selection and 
 A host must explicitly opt in to broader data access. Retired request fields are rejected.
 
 Managed access enables collection discovery and record CRUD across all present and
-future non-system base collections, bypassing application rules. Use exact IDs and
-the supported visible scalar fields from discovery. Deletes remove whole records.
+future non-system base collections, bypassing application rules. It is full
+access to the app's own database, not a per-table, per-field or per-user scope:
+where the app keeps permission, role, grant or audit data in its own base
+collections, a Data access key can read and change it. App behaviour and user
+permissions can therefore change indirectly, and app audit records are not
+tamper-proof against such a key. Code editing, building, deploying, app
+deletion and management keys stay outside this grant (D85, D64, host scope); an
+app needing limited record access should expose its own scoped API instead of
+issuing a Data access key. Use exact IDs and
+supported visible scalar fields from discovery. Deletes remove whole records.
 D42 field safety, paging, validation and caller rechecks remain. Schema checks run
 on the worker, so authorized requests may wake it even for an invalid collection.
 The policy endpoint is retired. Historical policy metadata in archives grants nothing.

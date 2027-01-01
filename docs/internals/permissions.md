@@ -31,7 +31,16 @@ and downloads release code (D143).
 Deployed code has database access independently of these API grants.
 **Data access** (`data_access`, D127) discovers ordinary base collections and reads,
 creates, updates and deletes records across them, bypassing application rules.
-Users, superusers, settings, backups and restores require host authority.
+It is full access to the app's own database — current and future collections,
+no per-table, per-field or per-user scope. Trusted app operators holding it can
+change the app's own permission, role, grant and audit records in its base
+collections: that can indirectly change app behaviour or user permissions, and
+app audit records are not tamper-proof against such a key. It grants no Cargo
+Pants code-edit, build, deploy, app deletion or management-key privilege; those
+stay with the separate permissions above and host authority. An app that needs
+limited record access should expose its own scoped API and not hand out a Data
+access key. Users, superusers, settings, backups and restores require host
+authority.
 
 `✓` allowed, `–` refused. Phase = implementing phase. The app permission column names the independent
 required key switch. App-key discovery is independent of switches.
@@ -160,6 +169,7 @@ required key switch. App-key discovery is independent of switches.
 | Rotate a key's token (the key keeps its id, name, scope and expiry) | host (D65); the supplied management key only through `MANAGEMENT_KEY` and a restart |
 | Choose which apps a key reaches and which permissions it holds on each | host (D60); existing host, bootstrap/management and single-app keys keep their scope |
 | Rotate the managed identity (D42) | host |
+| Read and write the app's own records, including its permission, role, grant and audit collections (D127) | host, app with Data access (full app database; no per-table, per-field or per-user scope) |
 
 ### Custom releases (D135)
 

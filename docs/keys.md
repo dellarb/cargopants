@@ -33,11 +33,13 @@ To choose exactly what it can do, open **Keys** and choose **New key** under **A
 | --- | --- |
 | **Upload code** | Upload a new version, without making it live |
 | **Deploy & manage** | Make versions live, roll back, start and stop, change variables, read logs, add custom domains |
-| **Data access** | Read, change and delete the app's records, ignoring the app's own rules |
+| **Data access** | Read, change and delete the app's records, ignoring the app's own rules. This is full access to the app's own database, not per-table, per-field or per-user. It can change the app's permission, role, grant and audit records and so its behaviour and who may do what; app audit records are not tamper-proof against such a key. It does not let the key edit Cargo Pants, build, deploy, delete an app or manage keys |
 
 Copy the key when it appears. It is shown once.
 
 Good to know:
+
+- An app that needs limited record access should offer its own scoped API rather than handing out a **Data access** key.
 
 - Code that a key deploys can read that app's data, even with **Data access** off.
 - An app you didn't tick looks to the key as if it doesn't exist.
